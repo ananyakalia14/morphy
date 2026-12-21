@@ -16,3 +16,7 @@ Run the affected checks from CONTRIBUTING.md. Add regression coverage for author
 
 A PR is ready for integration when the implementation works through its normal entry point, the API contract matches the callers, checks pass and actionable review findings are resolved.
 
+
+## MORPHY 2.0 delivery plan
+
+Read [docs/agent-plan/README.md](docs/agent-plan/README.md) and the assigned task IDs in [ROADMAP.md](docs/agent-plan/ROADMAP.md). [HANDOFF.md](docs/agent-plan/HANDOFF.md) defines the scoped owner prompts and merge gates. Existing API contracts remain authoritative for shipped features; proposed v2 routes need implementation and review before consumers enable them. Lovable owns the original minimalist UI revamp; Antigravity also owns explicitly assigned runtime/adapter modules; Codex owns API/policy/migrations and review. No overlapping changes without coordination. New visual direction supersedes the former frontend palette/geometry instructions, not functional/auth boundaries.
