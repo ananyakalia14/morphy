@@ -29,3 +29,7 @@ Preserve the black, white and cobalt palette, square geometry, hard shadows, Syn
 
 Use web/<topic> feature branches and pull requests to main. Confirm Lovable's integration can target the existing frontend/ directory before syncing. Backend, CLI and migration changes need cross-component review.
 
+
+## MORPHY 2.0 UI direction
+
+The visual direction above describes the existing implementation, not the new design requirement. For the new planning brief see [Lovable revamp](../docs/agent-plan/LOVABLE.md) and [agent handoff](../docs/agent-plan/HANDOFF.md). Preserve working behavior and existing assets in Git history, while adopting an original minimal visual system. Existing auth/API boundaries still apply. Confirm safe frontend-only GitHub sync before enabling it.
