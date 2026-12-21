@@ -19,6 +19,7 @@ from sqlglot.optimizer.qualify import qualify
 app = FastAPI(title="MORPHY governed query engine", version="0.3.0")
 from .engine.api import router as engine_router
 from .engine.nl2sql import draft
+from .engine.config import inference_enabled
 
 app.include_router(engine_router)
 log = logging.getLogger("morphy")
@@ -119,7 +120,8 @@ def schema():
     return {"name": "Commerce / sample", "dialect": "SQLite", "tables": SCHEMA,
             "examples": list(EXAMPLES), "policy": {"region": "APAC", "mode": "QUERY_ONLY",
             "restricted_columns": ["customers.email"], "max_rows": 100},
-            "generation": "Curated examples + SQL editor"}
+            "generation": "Curated examples + SQL editor",
+            "freeform_available": inference_enabled()}
 
 
 class QuestionInput(BaseModel):
@@ -130,6 +132,8 @@ model_slot = asyncio.Semaphore(1)
 
 @app.post("/api/sample/ask")
 async def ask_sample(payload: QuestionInput):
+    if not inference_enabled():
+        raise HTTPException(422, "Hosted model generation is disabled. Use a curated example or the SQL editor; free-form Ollama questions are available locally.")
     if model_slot.locked():
         raise HTTPException(429, "The local model is answering another question. Try again shortly.")
     config = SimpleNamespace(ollama_url=os.getenv("MORPHY_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/"),

@@ -49,3 +49,15 @@ def test_user_limit_cannot_remove_cap():
     response = client.post("/api/sample/query", json={"sql": "SELECT o.id FROM orders o CROSS JOIN orders x CROSS JOIN orders y LIMIT -1"})
     assert response.status_code == 200
     assert response.json()["row_count"] == 100
+
+
+def test_hosted_mode_keeps_curated_queries_without_ollama(monkeypatch):
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.delenv("MORPHY_INFERENCE_ENABLED", raising=False)
+    assert client.get("/api/sample/schema").json()["freeform_available"] is False
+    response = client.post("/api/sample/ask", json={"question": "How many paid orders?"})
+    assert response.status_code == 422
+    assert "Hosted model generation is disabled" in response.json()["detail"]
+    assert client.post("/api/sample/generate", json={"question": "Revenue by product"}).status_code == 200
+    monkeypatch.setenv("MORPHY_INFERENCE_ENABLED", "1")
+    assert client.get("/api/sample/schema").json()["freeform_available"] is True
