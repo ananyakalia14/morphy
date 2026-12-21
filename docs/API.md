@@ -32,6 +32,8 @@ Generated SQL must be shown for review before live execution. Execution resolves
 
 Common questions on imported sources can return a local draft with provider `morphy-template`. Examples include `average age by city`, `count records by department`, `bottom 3 by revenue` and `who earns the lowest?`. The engine resolves permitted column names and common synonyms. Numeric operations skip blank or nonnumeric fields. Highest and lowest person queries return ties. This path sends no prompt or rows to the model.
 
+Hosted deployments default to SQL and deterministic CSV analytics with model inference disabled. A non-template generation request returns a clear 422 without contacting Ollama. Local development defaults to model inference enabled; set MORPHY_INFERENCE_ENABLED=1 only when a reachable model is intentionally configured.
+
 For other imported-source questions, the model receives the typed question and pseudonymized schema hints derived from column names. It receives no row values. Candidate SQL is validated for the SQLite target before being returned or cached.
 
 The permitted CSV schema response includes `question_examples`, a list of starter questions built from permitted column names. Clients may send `include_clarification: true` with a generation request. If a common CSV term matches multiple permitted columns, the response can contain `kind: "clarification"`, a `message`, and `choices` with `column` and `question` fields, instead of a SQL draft. Clients opt in to this response shape. Other clients still receive the explanatory 422. To use a choice, send its question with `require_template: true`. The engine checks the exact column against the current policy and returns a draft for review. If the choice is stale, the request returns 422.
