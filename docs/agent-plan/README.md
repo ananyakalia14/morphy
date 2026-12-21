@@ -7,6 +7,7 @@
 - [Master roadmap & task register](ROADMAP.md): phases, owners, dependencies, exit gates, ordering.
 - [Architecture and backend LLD](BACKEND.md): current/target topology, routes and schemas, state machines, security, deployments.
 - [Model engineering & evaluation](MODELS.md): 3 core models, 2 optional capabilities, free local setup, evaluation and rollout.
+- [Visual direction v2: six-site audit, brand, art direction and delivery gates](VISUAL_DIRECTION.md) — mandatory creative reference; [interactive design lab](design-lab.html).
 - [Lovable UI brief](LOVABLE.md): new visual direction, screen matrix, GSAP/WebGL scope, real data and acceptance.
 - [Antigravity engineering brief](ANTIGRAVITY.md): CLI, worker/runtime, connectors, contract integration.
 - [Agent handoff prompts & release rules](HANDOFF.md): copy-paste prompts, worktree/PR boundaries and first-week sequence.
@@ -17,7 +18,7 @@
 1. No fresh rewrite. Preserve existing verified authorization, encrypted sources, database adapters, CLI and repaired Supabase control plane. Preserve orphan/historical records; do not fabricate organizations or metadata. Provide fresh-workspace onboarding; owner-led reconciliation separately.
 2. Existing hosted experience remains usable without inference: manual governed SQL and deterministic CSV templates. Ollama stays local/dev-only by default. A private/customer-hosted inference service is optional in the target architecture. Remote model egress requires explicit product/security approval, secrets and network review.
 3. Three core model roles (generator, retriever, reranker); two optional ML capabilities (PII and intent). First implement lower-resource defaults and benchmark; no pretraining, paid APIs or production GPU purchases required to start. No claims of benchmark scores without runs.
-4. UI: original MORPHY design, minimalist enterprise experience inspired by the clarity of Uber/Stripe, not their visual identity. Replace old neo-brutalist geometry and heavy hero with accessible, restrained typography, thoughtful GSAP motion and an optional WebGL accent. Keep existing functionality and original assets in history; no copied branding/assets. No forced preloader.
+4. UI: original Form Follows Data creative direction, combining editorial scale, cinematic data sculpture, purposeful interactive stages, warm paper/ink and restrained workspace design. See VISUAL_DIRECTION.md for the superseding six-reference audit and logo rights gate. Preserve all working routes and contracts; no forced preloader, no copied assets.
 5. Only ChatGPT owns shared backend authorization, API contracts and migrations; Antigravity co-develops backend runtime/connector modules and owns CLI. Lovable owns frontend only. Contracts before consumers. Owner approves production/destructive/data-related changes.
 6. Public repo: no tokens, customer data, DB credentials, raw query results or private environment variables in code/docs/tests. Model artifacts and datasets stay out of git. Synthetic fixtures only.
 7. Target architecture is modular monolith first, not a premature microservices rewrite. Persistent workers introduced when async execution is required; federation only after single-source correctness and isolation.

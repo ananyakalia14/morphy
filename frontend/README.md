@@ -25,11 +25,11 @@ The live dataset overview uses permitted schema metadata to suggest a row count 
 - [ ] Keep labels clear about synthetic data and supported live connectors.
 - [ ] Submit screenshots and the production build result with every visual PR.
 
-Preserve the black, white and cobalt palette, square geometry, hard shadows, Syne and JetBrains Mono. Keep the supplied bull and crocodile artwork. Motion sources and final assets live in ../motion/ and public/motion/.
+Historical visual system (not the new direction): black, white and cobalt palette, square geometry, hard shadows, Syne and JetBrains Mono, bull and crocodile artwork. Preserve originals in Git history. Motion sources and final assets live in ../motion/ and public/motion/.
 
 Use web/<topic> feature branches and pull requests to main. Confirm Lovable's integration can target the existing frontend/ directory before syncing. Backend, CLI and migration changes need cross-component review.
 
 
 ## MORPHY 2.0 UI direction
 
-The visual direction above describes the existing implementation, not the new design requirement. For the new planning brief see [Lovable revamp](../docs/agent-plan/LOVABLE.md) and [agent handoff](../docs/agent-plan/HANDOFF.md). Preserve working behavior and existing assets in Git history, while adopting an original minimal visual system. Existing auth/API boundaries still apply. Confirm safe frontend-only GitHub sync before enabling it.
+The visual direction above describes the existing implementation, not the new design requirement. For the new planning brief see [Lovable revamp](../docs/agent-plan/LOVABLE.md) and [agent handoff](../docs/agent-plan/HANDOFF.md). Preserve working behavior and existing assets in Git history, while adopting the original [Form Follows Data visual direction v2](../docs/agent-plan/VISUAL_DIRECTION.md). Open the [interactive design lab](../docs/agent-plan/design-lab.html) locally as a concept reference. Owner approval is required before full rollout. Existing auth/API boundaries still apply. Confirm safe frontend-only GitHub sync before enabling it.
