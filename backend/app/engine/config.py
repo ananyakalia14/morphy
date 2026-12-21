@@ -3,6 +3,11 @@ import os
 from dataclasses import dataclass
 
 
+def inference_enabled():
+    """Local Ollama by default; hosted deployments require explicit opt-in."""
+    return os.getenv("MORPHY_INFERENCE_ENABLED", "0" if os.getenv("VERCEL") else "1") == "1"
+
+
 @dataclass(frozen=True)
 class Settings:
     supabase_url: str
