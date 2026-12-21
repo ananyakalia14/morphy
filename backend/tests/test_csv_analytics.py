@@ -87,3 +87,25 @@ def test_csv_model_retries_lexical_ranking_without_receiving_values(monkeypatch)
     assert "NumericMetricRequiresConversion" in prompt
     for private in ("net_revenue", "private_note", "excluded", "APAC", "EMEA", "2.50", "001"):
         assert private not in prompt
+
+
+def test_hosted_generation_keeps_csv_templates_without_model(monkeypatch):
+    import uuid
+    from app.engine import api
+    from fastapi import HTTPException
+    from app.engine.api import QuestionInput
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.delenv("MORPHY_INFERENCE_ENABLED", raising=False)
+    monkeypatch.setattr(api, "authorized_target", AsyncMock(return_value=(CSV, POLICY, uuid.uuid4(), "csv-v1")))
+    model = AsyncMock()
+    monkeypatch.setattr(api, "draft", model)
+    args = (uuid.uuid4(),)
+    config = SimpleNamespace(ollama_model="test")
+    result = asyncio.run(api.generate(*args, QuestionInput(question="Count records by city"), user=uuid.uuid4(), config=config))
+    assert result["provider"] == "morphy-template"
+    assert not model.await_count
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(api.generate(*args, QuestionInput(question="Predict next year's demand"), user=uuid.uuid4(), config=config))
+    assert error.value.status_code == 422
+    assert "needs a model" in error.value.detail
+    assert not model.await_count
