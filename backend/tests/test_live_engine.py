@@ -387,3 +387,25 @@ def test_live_postgres_round_trip(monkeypatch):
             await conn.close()
 
         asyncio.run(cleanup())
+
+
+def test_live_health_checks_database_readiness(monkeypatch):
+    connection = AsyncMock()
+    connection.fetchval.return_value = True
+    monkeypatch.setattr(engine_api, "control", AsyncMock(return_value=connection))
+    app.dependency_overrides[engine_api.settings] = lambda: object()
+    try:
+        with TestClient(app) as client:
+            response = client.get("/api/engine/health")
+            assert response.status_code == 200
+            assert response.json() == {"status": "ready", "service": "live-control-plane"}
+            assert "public.profiles" in connection.fetchval.await_args.args[0]
+            connection.fetchval.return_value = False
+            assert client.get("/api/engine/health").status_code == 503
+            connection.fetchval.side_effect = OSError("private connection details")
+            failed = client.get("/api/engine/health")
+            assert failed.status_code == 503
+            assert "private connection details" not in failed.text
+            assert connection.close.await_count == 3
+    finally:
+        app.dependency_overrides.pop(engine_api.settings, None)

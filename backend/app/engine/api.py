@@ -94,6 +94,32 @@ async def control(config):
     return await asyncpg.connect(config.control_dsn, timeout=8, command_timeout=8)
 
 
+@router.get("/health")
+async def live_health(config=Depends(settings)):
+    """Check live control-plane readiness without returning credentials or data."""
+    try:
+        conn = await control(config)
+        try:
+            ready = await conn.fetchval(
+                """
+                SELECT to_regclass('public.profiles') IS NOT NULL
+                   AND to_regclass('public.organizations') IS NOT NULL
+                   AND to_regclass('public.memberships') IS NOT NULL
+                   AND to_regclass('public.target_databases') IS NOT NULL
+                   AND to_regclass('public.database_permissions') IS NOT NULL
+                   AND to_regclass('morphy_private.connection_secrets') IS NOT NULL
+                   AND to_regprocedure('public.effective_permission(uuid)') IS NOT NULL
+                """
+            )
+        finally:
+            await conn.close()
+    except (asyncpg.PostgresError, OSError, TimeoutError):
+        raise HTTPException(503, "Live control plane unavailable.") from None
+    if not ready:
+        raise HTTPException(503, "Live control plane schema incomplete.")
+    return {"status": "ready", "service": "live-control-plane"}
+
+
 class ConnectInput(BaseModel):
     uri: SecretStr = Field(min_length=8, max_length=2048)
 

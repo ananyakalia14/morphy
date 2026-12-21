@@ -8,6 +8,10 @@ The website signs in through Supabase Auth. Live engine calls carry Authorizatio
 
 Profiles, organizations, invitations, roles and permission settings are exposed through the existing Supabase RPCs in migrations/. Both clients must use that shared control plane. Target credentials and target execution remain server-owned.
 
+## Service readiness
+
+`GET /api/health` checks the synthetic sample service. `GET /api/engine/health` checks the live engine configuration and required control-plane relations; it returns 503 if unavailable. It does not test model inference or individual target connections.
+
 ## Live endpoints
 
 | Method and path | Input | Output |
