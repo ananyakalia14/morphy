@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import time
 from typing import Any, Optional
+from urllib.parse import urlsplit
 import httpx
 import keyring
 
@@ -96,6 +97,19 @@ class AuthManager:
     def __init__(self, supabase_url: Optional[str] = None, supabase_key: Optional[str] = None):
         cfg_url, cfg_key = load_config()
         self.supabase_url = (supabase_url or cfg_url).rstrip("/")
+        endpoint = urlsplit(self.supabase_url)
+        if endpoint.username is not None or endpoint.password is not None:
+            raise AuthError("Supabase URL must not include embedded credentials (userinfo).")
+        if endpoint.scheme not in {"http", "https"} or not endpoint.hostname:
+            raise AuthError("Supabase URL must be a valid http(s) URL.")
+        if endpoint.scheme != "https" and endpoint.hostname.lower() not in {
+            "localhost",
+            "127.0.0.1",
+            "::1",
+        }:
+            raise AuthError(
+                "Remote Supabase endpoints must use HTTPS (HTTP is only allowed for localhost/127.0.0.1)."
+            )
         self.supabase_key = supabase_key if supabase_key is not None else cfg_key
         self.current_session: Optional[Session] = None
         self._keyring_key = f"refresh:{self.supabase_url}"
