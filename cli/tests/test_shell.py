@@ -1058,23 +1058,40 @@ class TestP106Hardening:
         assert raw_path.read_text(encoding="utf-8").strip().splitlines()[1] == "=1+1"
 
     def test_connect_rejects_inline_and_preserves_history(self):
-        from prompt_toolkit.history import InMemoryHistory
+        import getpass
+        from prompt_toolkit import PromptSession
+        from prompt_toolkit.input import create_pipe_input
+        from prompt_toolkit.output import DummyOutput
+        from morphy_cli.shell import SafeInMemoryHistory
 
         ctx = create_test_context(is_live=True)
         ctx.active_db_id = "test-uuid"
-        history = InMemoryHistory()
-        history.append_string("/connect")
-        mock_session = MagicMock()
-        mock_session.history = history
+
+        # Real PromptSession + pipe input + DummyOutput must never store inline /connect in history
+        history = SafeInMemoryHistory()
+        with create_pipe_input() as pipe:
+            ps = PromptSession(input=pipe, output=DummyOutput(), history=history)
+            pipe.send_text("  /CONNECT postgresql://user:secret-marker@localhost/db\n")
+            submitted_connect = ps.prompt()
+            pipe.send_text("SELECT 1\n")
+            submitted_sql = ps.prompt()
+
+        assert "secret-marker" in submitted_connect
+        assert submitted_sql == "SELECT 1"
+        assert history.get_strings() == ["SELECT 1"]
 
         with patch.object(ctx.client, "connect_database") as mock_conn:
-            rejected = _handle_command(ctx, "/connect postgresql://user:pass@localhost/db", session=mock_session)
+            rejected = _handle_command(ctx, submitted_connect)
             mock_conn.assert_not_called()
             assert "disabled" in rejected.lower()
 
+        # getpass must fail closed when GetPassWarning is raised (non-TTY echo fallback)
+        with patch("getpass.getpass", side_effect=getpass.GetPassWarning("echo")):
+            warn_res = _handle_command(ctx, "/connect")
+            assert "hidden input" in warn_res.lower()
+
         with patch("getpass.getpass", return_value="postgresql://readonly:secret@localhost/db") as mock_gp:
-            res = _handle_command(ctx, "/connect", session=mock_session)
+            res = _handle_command(ctx, "/connect")
             mock_gp.assert_called_once()
-            mock_session.prompt.assert_not_called()
             assert "Connected successfully" in res
             assert all("secret" not in item for item in history.get_strings())

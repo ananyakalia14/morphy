@@ -7,6 +7,7 @@ import re
 import sys
 from typing import Any, Optional
 from uuid import UUID
+import warnings
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.formatted_text import HTML
@@ -128,6 +129,25 @@ class ShellContext:
                 context = db_label
             return HTML(f"<ansicyan>morphy</ansicyan> [<ansigreen>{context}</ansigreen>] &gt; ")
         return HTML("<ansicyan>morphy</ansicyan> (<ansiyellow>sample</ansiyellow>) &gt; ")
+
+
+class SafeInMemoryHistory(InMemoryHistory):
+    """In-memory REPL history that refuses to store inline /connect arguments."""
+
+    @staticmethod
+    def _is_inline_connect(text: str) -> bool:
+        stripped = text.lstrip()
+        lowered = stripped.lower()
+        return (
+            lowered.startswith("/connect")
+            and len(lowered) > 8
+            and lowered[8].isspace()
+        )
+
+    def append_string(self, string: str) -> None:
+        if self._is_inline_connect(string):
+            return
+        super().append_string(string)
 
 
 def _execute_sql(ctx: ShellContext, sql: str) -> str:
@@ -272,7 +292,10 @@ def _handle_command(ctx: ShellContext, line: str, session: Optional[PromptSessio
             return f"Error setting database: {err}"
 
     # ── Connections & CSV Import ─────────────────────────────────────────
-    if cmd == "/connect" or cmd.startswith("/connect "):
+    cmd_lower = cmd.lower()
+    if cmd_lower == "/connect" or (
+        cmd_lower.startswith("/connect") and len(cmd_lower) > 8 and cmd_lower[8].isspace()
+    ):
         if not ctx.active_db_id:
             return "Select a database first with /use-db <id> before configuring a connection."
         parts = cmd.split(maxsplit=1)
@@ -282,7 +305,11 @@ def _handle_command(ctx: ShellContext, line: str, session: Optional[PromptSessio
                 "Run `/connect` with no arguments to enter the URI via a hidden prompt."
             )
         try:
-            uri = getpass.getpass("PostgreSQL URI (hidden): ").strip()
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                uri = getpass.getpass("PostgreSQL URI (hidden): ").strip()
+        except getpass.GetPassWarning:
+            return "Cannot read database URI securely: terminal does not support hidden input."
         except (KeyboardInterrupt, EOFError):
             return "Cancelled."
         if not uri:
@@ -839,7 +866,7 @@ def run_repl(client: MorphyClient, auth_manager: Optional[AuthManager] = None):
     session: PromptSession = PromptSession(
         message=ctx.get_prompt,
         completer=SlashCompleter(is_live=client.is_live),
-        history=InMemoryHistory(),
+        history=SafeInMemoryHistory(),
         key_bindings=bindings,
         complete_while_typing=False,
     )
