@@ -53,7 +53,12 @@ def main():
     parser.add_argument(
         "--csv",
         action="store_true",
-        help="Output noninteractive query results as CSV",
+        help="Output noninteractive query results as CSV (formula-safe by default)",
+    )
+    parser.add_argument(
+        "--raw",
+        action="store_true",
+        help="Disable CSV formula-injection neutralization when using --csv",
     )
     args = parser.parse_args()
 
@@ -76,7 +81,14 @@ def main():
             if args.json:
                 print(format_json(result))
             elif args.csv:
-                print(format_csv(result["columns"], result["rows"]), end="")
+                print(
+                    format_csv(
+                        result["columns"],
+                        result["rows"],
+                        formula_safe=not args.raw,
+                    ),
+                    end="",
+                )
             else:
                 print(
                     format_table(

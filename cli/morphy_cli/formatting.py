@@ -41,13 +41,24 @@ def format_table(columns: list[str], rows: list[list], row_count: int, elapsed_m
     return "\n".join(lines)
 
 
-def format_csv(columns: list[str], rows: list[list]) -> str:
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_cell(value: Any, *, formula_safe: bool) -> Any:
+    if value is None:
+        return ""
+    if formula_safe and isinstance(value, str) and value.startswith(_FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
+def format_csv(columns: list[str], rows: list[list], *, formula_safe: bool = True) -> str:
     """Export query results as a standard RFC-4180 CSV string."""
     output = io.StringIO()
     writer = csv.writer(output, lineterminator="\n")
-    writer.writerow(columns)
+    writer.writerow([_csv_cell(c, formula_safe=formula_safe) for c in columns])
     for row in rows:
-        writer.writerow(["" if cell is None else cell for cell in row])
+        writer.writerow([_csv_cell(cell, formula_safe=formula_safe) for cell in row])
     return output.getvalue()
 
 

@@ -59,7 +59,7 @@ Available commands:
     /use-db <id|name|sample>   Switch target database (or switch back to sample)
 
   Database Administration:
-    /connect <postgres_uri>    Connect target PostgreSQL database (Admin only)
+    /connect                   Connect target PostgreSQL database via secure prompt (Admin only)
     /import <file.csv|parquet> Import UTF-8 CSV or Parquet up to 1 MB (Admin only)
 
   Team & Invitations:
@@ -79,7 +79,7 @@ Available commands:
     /run-query <name>          Run a saved query by name
     /delete-query <name>       Delete a saved query
     /json                      Show last query result as JSON
-    /export <file.csv>         Export last query result to a CSV file
+    /export <file.csv> [--raw] Export last query result to CSV (formula-safe by default)
 
   Session Control:
     /exit or /quit             Leave the session
@@ -272,16 +272,27 @@ def _handle_command(ctx: ShellContext, line: str, session: Optional[PromptSessio
             return f"Error setting database: {err}"
 
     # ── Connections & CSV Import ─────────────────────────────────────────
-    if cmd.startswith("/connect"):
-        parts = cmd.split(maxsplit=1)
-        if len(parts) < 2:
-            return "Usage: /connect <postgres_uri>"
-        uri = parts[1].strip()
+    if cmd == "/connect" or cmd.startswith("/connect "):
         if not ctx.active_db_id:
             return "Select a database first with /use-db <id> before configuring a connection."
+        parts = cmd.split(maxsplit=1)
+        deprecated_inline = False
+        if len(parts) >= 2 and parts[1].strip():
+            uri = parts[1].strip()
+            deprecated_inline = True
+        else:
+            if session:
+                uri = session.prompt("PostgreSQL URI (hidden): ", is_password=True).strip()
+            else:
+                uri = getpass.getpass("PostgreSQL URI (hidden): ").strip()
+            if not uri:
+                return "Cancelled: no connection URI provided."
         try:
             res = ctx.client.connect_database(uri)
-            return f"Connected successfully. Reflected {res.get('tables', 0)} tables."
+            msg = f"Connected successfully. Reflected {res.get('tables', 0)} tables."
+            if deprecated_inline:
+                msg += "\nNote: Passing a URI inline on /connect is deprecated because it enters shell history. Run `/connect` with no arguments for a hidden prompt."
+            return msg
         except EngineError as err:
             return f"Connection error: {err.detail}"
 
@@ -647,17 +658,31 @@ def _handle_command(ctx: ShellContext, line: str, session: Optional[PromptSessio
             return "No previous query result to display."
         return format_json(ctx.last_result)
 
-    if cmd.startswith("/export"):
-        parts = cmd.split(maxsplit=1)
+    if cmd == "/export" or cmd.startswith("/export "):
+        parts = cmd.split()
         if len(parts) < 2:
-            return "Usage: /export <filename.csv>"
+            return "Usage: /export <filename.csv> [--raw]"
+        raw = False
+        file_tokens = []
+        for token in parts[1:]:
+            if token == "--raw":
+                raw = True
+            else:
+                file_tokens.append(token)
+        if not file_tokens:
+            return "Usage: /export <filename.csv> [--raw]"
         if not ctx.last_result:
             return "No previous query result to export."
-        out_path = Path(parts[1].strip())
-        csv_content = format_csv(ctx.last_result["columns"], ctx.last_result["rows"])
+        out_path = Path(" ".join(file_tokens))
+        csv_content = format_csv(
+            ctx.last_result["columns"],
+            ctx.last_result["rows"],
+            formula_safe=not raw,
+        )
         try:
             out_path.write_text(csv_content, encoding="utf-8")
-            return f"Saved {ctx.last_result.get('row_count', 0)} rows to {out_path}."
+            mode_note = " (raw)" if raw else " (formula-safe)"
+            return f"Saved {ctx.last_result.get('row_count', 0)} rows{mode_note} to {out_path}."
         except Exception as err:
             return f"Failed to write CSV: {err}"
 

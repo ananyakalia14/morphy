@@ -1,6 +1,7 @@
 """Shared HTTP client for the MORPHY engine."""
 
 import os
+import time
 from typing import Any, Callable, Optional, Union
 from uuid import UUID
 from urllib.parse import urlsplit
@@ -48,15 +49,17 @@ class MorphyClient:
         )
 
     def _validate_endpoint(self, url: str) -> None:
-        if self.database:
-            endpoint = urlsplit(url)
-            if endpoint.scheme != "https" and not (
-                endpoint.scheme == "http"
-                and endpoint.hostname in {"localhost", "127.0.0.1", "::1"}
-            ):
-                raise SystemExit(
-                    "Use HTTPS or a loopback address for authenticated requests."
-                )
+        endpoint = urlsplit(url)
+        if endpoint.scheme not in {"http", "https"} or not endpoint.hostname:
+            raise SystemExit("Engine URL must be a valid http(s) URL.")
+        if endpoint.scheme != "https" and endpoint.hostname.lower() not in {
+            "localhost",
+            "127.0.0.1",
+            "::1",
+        }:
+            raise SystemExit(
+                "Use HTTPS or a loopback address (localhost/127.0.0.1) for remote engines."
+            )
 
     def _get_token(self) -> Optional[str]:
         if callable(self._token_source):
@@ -110,30 +113,46 @@ class MorphyClient:
         payload: Optional[Any] = None,
         content: Optional[bytes] = None,
         headers: Optional[dict[str, str]] = None,
+        retryable: bool = False,
     ) -> Any:
         req_headers = self._build_headers()
         if headers:
             req_headers.update(headers)
 
-        try:
-            if method == "GET":
-                response = self._http.get(path, headers=req_headers)
-            elif method == "POST":
-                response = self._http.post(path, json=payload, headers=req_headers)
-            elif method == "PUT":
-                if content is not None:
-                    response = self._http.put(path, content=content, headers=req_headers)
+        max_attempts = 2 if retryable else 1
+        response = None
+        for attempt in range(max_attempts):
+            try:
+                if method == "GET":
+                    response = self._http.get(path, headers=req_headers)
+                elif method == "POST":
+                    response = self._http.post(path, json=payload, headers=req_headers)
+                elif method == "PUT":
+                    if content is not None:
+                        response = self._http.put(path, content=content, headers=req_headers)
+                    else:
+                        response = self._http.put(path, json=payload, headers=req_headers)
                 else:
-                    response = self._http.put(path, json=payload, headers=req_headers)
-            else:
-                raise ValueError(f"Unsupported method: {method}")
-        except httpx.ConnectError as err:
-            raise EngineError(503, f"Cannot connect to engine at {self.base_url}. Service unavailable.") from err
-        except httpx.TimeoutException as err:
-            raise EngineError(504, "Engine request timed out.") from err
-        except httpx.HTTPError as err:
-            raise EngineError(500, f"HTTP communication failed: {err}") from err
+                    raise ValueError(f"Unsupported method: {method}")
+            except httpx.ConnectError as err:
+                if attempt + 1 < max_attempts:
+                    time.sleep(0.25)
+                    continue
+                raise EngineError(503, f"Cannot connect to engine at {self.base_url}. Service unavailable.") from err
+            except httpx.TimeoutException as err:
+                if attempt + 1 < max_attempts:
+                    time.sleep(0.25)
+                    continue
+                raise EngineError(504, "Engine request timed out.") from err
+            except httpx.HTTPError as err:
+                raise EngineError(500, f"HTTP communication failed: {err}") from err
 
+            if retryable and response.status_code in {502, 503, 504} and attempt + 1 < max_attempts:
+                time.sleep(0.25)
+                continue
+            break
+
+        assert response is not None
         if response.is_error:
             try:
                 detail = response.json().get("detail", response.text)
@@ -149,10 +168,10 @@ class MorphyClient:
         return response.json()
 
     def health(self) -> dict[str, Any]:
-        return self._request("GET", "/api/health")
+        return self._request("GET", "/api/health", retryable=True)
 
     def schema(self) -> dict[str, Any]:
-        return self._request("GET", self.prefix + "/schema")
+        return self._request("GET", self.prefix + "/schema", retryable=True)
 
     def generate(
         self,
@@ -166,7 +185,12 @@ class MorphyClient:
                 payload["include_clarification"] = True
             if require_template:
                 payload["require_template"] = True
-        return self._request("POST", self.prefix + "/generate", payload=payload)
+        return self._request(
+            "POST",
+            self.prefix + "/generate",
+            payload=payload,
+            retryable=True,
+        )
 
     def query(self, sql: str) -> dict[str, Any]:
         return self._request("POST", self.prefix + "/query", payload={"sql": sql})

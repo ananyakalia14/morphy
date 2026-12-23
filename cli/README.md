@@ -10,7 +10,7 @@ morphy starts the sample REPL. Existing commands are /help, /schema, /examples, 
 
 morphy --database <UUID> selects a real organization database and reads MORPHY_ACCESS_TOKEN from the environment. --url selects the engine. --sql runs one query and exits. Live /ask previews SQL and requests confirmation before execution.
 
-The current CLI uses httpx and a simple input loop. Access tokens remain in the process environment. It has no persisted login session, token refresh, organization chooser, connection wizard or command completion yet.
+The CLI uses `httpx`, `prompt-toolkit`, and OS `keyring` to support persisted Supabase Auth sessions, automatic token refresh, organization/database switching, secure connection prompts, and slash-command completion.
 
 ## Build on this foundation
 
@@ -46,7 +46,7 @@ The current CLI uses httpx and a simple input loop. Access tokens remain in the 
 - `/use-org <id|name>`: Switch active organization context.
 - `/dbs`: List databases registered in active organization.
 - `/use-db <id|name|sample>`: Switch target database context (or return to sample workspace).
-- `/connect <uri>`: Save and verify target PostgreSQL connection (admin).
+- `/connect`: Save and verify target PostgreSQL connection via hidden prompt (admin). Inline `/connect <uri>` is deprecated to avoid shell history.
 - `/import <path>`: Ingest UTF-8 CSV or Parquet data up to 1 MB into SQLite target database (admin).
 
 ### Team & Collaboration
@@ -65,7 +65,7 @@ The current CLI uses httpx and a simple input loop. Access tokens remain in the 
 - `/queries`: List all saved queries.
 - `/run-query <name>`: Execute a saved query.
 - `/delete-query <name>`: Delete a saved query.
-- `/export <path.csv>`: Export last query results as RFC-4180 CSV.
+- `/export <path.csv> [--raw]`: Export last query results as RFC-4180 CSV (formula-safe by default; pass `--raw` to disable formula-injection prefixing).
 - `/json`: Print last query results as formatted JSON.
 
 ### Scripting & Automation

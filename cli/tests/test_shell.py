@@ -974,3 +974,69 @@ class TestMainEntrypoint:
                 with pytest.raises(SystemExit) as exc:
                     main()
                 assert exc.value.code == 130
+
+
+class TestP106Hardening:
+    def test_sample_remote_http_rejected(self):
+        with pytest.raises(SystemExit):
+            MorphyClient("http://remote.host:8000")
+
+    def test_auth_remote_http_rejected(self):
+        from morphy_cli.auth import AuthError, AuthManager
+        with pytest.raises(AuthError):
+            AuthManager(supabase_url="http://remote.supabase.co", supabase_key="anon")
+
+    def test_safe_get_and_generate_retry_once_but_query_does_not(self):
+        import httpx
+        c = MorphyClient("http://127.0.0.1:8000")
+        ok_resp = MagicMock()
+        ok_resp.is_error = False
+        ok_resp.status_code = 200
+        ok_resp.json.return_value = {"status": "ready"}
+
+        with patch.object(c._http, "get", side_effect=[httpx.ConnectError("flaky"), ok_resp]) as mock_get:
+            assert c.health() == {"status": "ready"}
+            assert mock_get.call_count == 2
+
+        with patch.object(c._http, "post", side_effect=[httpx.ConnectError("flaky"), ok_resp]) as mock_post:
+            assert c.generate("total revenue") == {"status": "ready"}
+            assert mock_post.call_count == 2
+
+        with patch.object(c._http, "post", side_effect=httpx.ConnectError("lost")) as mock_query_post:
+            with pytest.raises(EngineError) as exc:
+                c.query("SELECT 1")
+            assert exc.value.status_code == 503
+            assert mock_query_post.call_count == 1
+        c.close()
+
+    def test_csv_formula_safe_and_raw(self, tmp_path):
+        safe = format_csv(["col", "val"], [["=cmd()", "+1"], ["-2", "@sum"]])
+        assert "'=cmd()" in safe
+        assert "'+1" in safe
+        assert "'-2" in safe
+        assert "'@sum" in safe
+
+        raw = format_csv(["col"], [["=1+1"]], formula_safe=False)
+        assert raw.strip().splitlines()[1] == "=1+1"
+
+        ctx = create_test_context()
+        ctx.last_result = {"columns": ["formula"], "rows": [["=1+1"]], "row_count": 1, "elapsed_ms": 1.0}
+        safe_path = tmp_path / "safe.csv"
+        raw_path = tmp_path / "raw.csv"
+        _handle_command(ctx, f"/export {safe_path}")
+        _handle_command(ctx, f"/export {raw_path} --raw")
+        assert "'=1+1" in safe_path.read_text(encoding="utf-8")
+        assert raw_path.read_text(encoding="utf-8").strip().splitlines()[1] == "=1+1"
+
+    def test_connect_secure_prompt_and_inline_deprecation(self):
+        ctx = create_test_context(is_live=True)
+        ctx.active_db_id = "test-uuid"
+        with patch("getpass.getpass", return_value="postgresql://readonly@localhost/db") as mock_gp:
+            res = _handle_command(ctx, "/connect")
+            mock_gp.assert_called_once()
+            assert "Connected successfully" in res
+            assert "deprecated" not in res.lower()
+
+        inline_res = _handle_command(ctx, "/connect postgresql://readonly@localhost/db")
+        assert "Connected successfully" in inline_res
+        assert "deprecated" in inline_res.lower()
