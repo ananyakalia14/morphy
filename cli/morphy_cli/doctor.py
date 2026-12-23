@@ -26,6 +26,8 @@ def validate_endpoint_url(url: str, *, label: str = "Engine URL") -> str:
             f"Use HTTPS or a loopback address (localhost/127.0.0.1) for {label}."
         )
     host = endpoint.hostname
+    if ":" in host:
+        host = f"[{host}]"
     port = f":{endpoint.port}" if endpoint.port else ""
     return f"{endpoint.scheme}://{host}{port}"
 
@@ -132,7 +134,7 @@ def _probe_engine(engine_url: str) -> dict[str, Any]:
         with httpx.Client(timeout=3.0, follow_redirects=False) as http:
             health_resp = http.get(f"{safe_url}/api/health")
             result["reachable"] = True
-            if health_resp.is_error:
+            if not (200 <= health_resp.status_code < 300):
                 result["status_code"] = health_resp.status_code
                 return result
             try:
@@ -149,15 +151,17 @@ def _probe_engine(engine_url: str) -> dict[str, Any]:
             result["status"] = status_val
             result["service"] = service_val
             result["version"] = health_data.get("version")
-            result["sample_ready"] = status_val == "ready" and bool(service_val)
+            result["sample_ready"] = status_val == "ready" and service_val == "sample"
 
             # Check sample generation availability without inventing /api/health fields
             try:
                 schema_resp = http.get(f"{safe_url}/api/sample/schema")
-                if not schema_resp.is_error:
+                if 200 <= schema_resp.status_code < 300:
                     schema_data = schema_resp.json()
-                    if isinstance(schema_data, dict) and "freeform_available" in schema_data:
-                        result["freeform_available"] = bool(schema_data["freeform_available"])
+                    if isinstance(schema_data, dict) and isinstance(
+                        schema_data.get("freeform_available"), bool
+                    ):
+                        result["freeform_available"] = schema_data["freeform_available"]
             except Exception:
                 pass
 
@@ -165,10 +169,12 @@ def _probe_engine(engine_url: str) -> dict[str, Any]:
             try:
                 live_resp = http.get(f"{safe_url}/api/engine/health")
                 result["live_status_code"] = live_resp.status_code
-                if not live_resp.is_error:
+                if 200 <= live_resp.status_code < 300:
                     live_data = live_resp.json()
                     result["live_database_ready"] = (
-                        isinstance(live_data, dict) and live_data.get("status") == "ready"
+                        isinstance(live_data, dict)
+                        and live_data.get("status") == "ready"
+                        and live_data.get("service") == "live-control-plane"
                     )
             except Exception:
                 result["live_database_ready"] = False
