@@ -5,7 +5,6 @@ from hashlib import blake2s
 import json
 import re
 
-import httpx
 from sqlglot import exp, parse, transpile
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.errors import SqlglotError
@@ -13,6 +12,7 @@ from sqlglot.errors import SqlglotError
 from .security import compile_query, physical_tables
 from sqlglot.optimizer.scope import traverse_scope
 from .retrieval import semantic_anchors
+from .model_provider import DisabledProvider, ModelProvider, ProviderUnavailable, create_provider
 from .csv_queries import numeric_candidates, validate_numeric_operations
 
 VOCABULARY = {
@@ -156,8 +156,11 @@ class Glossary:
 
 async def draft(
     config, question, reflected, policy, edges, validate_plan=None, *,
-    result_dialect="postgres", source_schema=None, database_id=None,
+    result_dialect="postgres", source_schema=None, database_id=None, provider: ModelProvider | None = None,
 ):
+    provider = provider if provider is not None else create_provider(config)
+    if isinstance(provider, DisabledProvider):
+        raise ProviderUnavailable("Local model generation is disabled.")
     permitted = {
         t: {c: reflected[t][c] for c in cols if c in reflected[t]}
         for t, cols in policy["table_columns"].items()
@@ -194,59 +197,47 @@ async def draft(
         },
         {"role": "user", "content": question},
     ]
-    async with httpx.AsyncClient(timeout=60) as client:
-        for attempt in range(1, 4):
-            response = await client.post(
-                config.ollama_url + "/api/chat",
-                json={
-                    "model": config.ollama_model,
-                    "format": "json",
-                    "stream": False,
-                    "messages": messages,
-                    "options": {"temperature": 0, "num_predict": 1500},
-                },
+    for attempt in range(1, 4):
+        answer = await provider.complete(messages)
+        try:
+            candidate = json.loads(answer)["sql"]
+            if not isinstance(candidate, str) or len(candidate) > 12000:
+                raise ValueError("Invalid query length")
+            sql = glossary.restore(candidate)
+            if result_dialect != "postgres":
+                sql = transpile(sql, read="postgres", write=result_dialect)[0]
+            if result_dialect == "sqlite":
+                validate_numeric_operations(sql, {column.lower() for column in measures})
+            compiled = compile_query(
+                sql, reflected, policy, dialect=result_dialect, source_schema=source_schema
             )
-            response.raise_for_status()
-            answer = response.json()["message"]["content"]
-            try:
-                candidate = json.loads(answer)["sql"]
-                if not isinstance(candidate, str) or len(candidate) > 12000:
-                    raise ValueError("Invalid query length")
-                sql = glossary.restore(candidate)
-                if result_dialect != "postgres":
-                    sql = transpile(sql, read="postgres", write=result_dialect)[0]
-                if result_dialect == "sqlite":
-                    validate_numeric_operations(sql, {column.lower() for column in measures})
-                compiled = compile_query(
-                    sql, reflected, policy, dialect=result_dialect, source_schema=source_schema
-                )
-                if validate_plan:
-                    await validate_plan(compiled)
-                return {
-                    "sql": sql,
-                    "provider": config.ollama_model,
-                    "requires_execution": True,
-                    "attempts": attempt,
-                }
-            except PermissionError:
+            if validate_plan:
+                await validate_plan(compiled)
+            return {
+                "sql": sql,
+                "provider": provider.name,
+                "requires_execution": True,
+                "attempts": attempt,
+            }
+        except PermissionError:
+            raise
+        except (KeyError, ValueError, SqlglotError) as error:
+            if attempt == 3:
                 raise
-            except (KeyError, ValueError, SqlglotError) as error:
-                if attempt == 3:
-                    raise
-                diagnostic = (
-                    str(error)
-                    if str(error).startswith("PostgreSQL validation: ")
-                    else type(error).__name__
-                )
-                messages.extend(
-                    [
-                        {"role": "assistant", "content": answer[:12000]},
-                        {
-                            "role": "user",
-                            "content": "Correct the SQL. Validator category: "
-                            + diagnostic
-                            + ". Check the listed table/column identifiers, aliases, aggregate grouping, SELECT syntax and permitted functions."
-                            + csv_rules,
-                        },
-                    ]
-                )
+            diagnostic = (
+                str(error)
+                if str(error).startswith("PostgreSQL validation: ")
+                else type(error).__name__
+            )
+            messages.extend(
+                [
+                    {"role": "assistant", "content": answer[:12000]},
+                    {
+                        "role": "user",
+                        "content": "Correct the SQL. Validator category: "
+                        + diagnostic
+                        + ". Check the listed table/column identifiers, aliases, aggregate grouping, SELECT syntax and permitted functions."
+                        + csv_rules,
+                    },
+                ]
+            )

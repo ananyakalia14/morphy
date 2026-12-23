@@ -52,6 +52,7 @@ def test_unsupported_or_ambiguous_intents_are_not_guessed():
 
 
 def test_csv_model_retries_lexical_ranking_without_receiving_values(monkeypatch):
+    monkeypatch.setenv("MORPHY_INFERENCE_ENABLED", "1")
     schema, _ = read_csv(CSV)
     context = {"records": {column: "TEXT" for column in PERMITTED}}
     glossary = Glossary(context, [])
@@ -69,7 +70,7 @@ def test_csv_model_retries_lexical_ranking_without_receiving_values(monkeypatch)
     ]
     wrapper = AsyncMock()
     wrapper.__aenter__.return_value = session
-    monkeypatch.setattr("app.engine.nl2sql.httpx.AsyncClient", Mock(return_value=wrapper))
+    monkeypatch.setattr("app.engine.model_provider.httpx.AsyncClient", Mock(return_value=wrapper))
 
     result = asyncio.run(
         draft(
