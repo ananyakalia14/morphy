@@ -6,6 +6,7 @@ from prompt_toolkit.completion import Completer, Completion
 # Commands available in the interactive shell.
 _ALL_COMMANDS = [
     ("/help", "Show available commands"),
+    ("/doctor", "Check CLI, engine, Ollama, Docker, and system readiness"),
     ("/schema", "Display the permitted database schema"),
     ("/examples", "List starter questions or suggested queries"),
     ("/ask", "Generate SQL from natural language (supports clarification & overview)"),

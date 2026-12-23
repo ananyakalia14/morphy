@@ -10,18 +10,50 @@ from uuid import UUID
 
 from .auth import AuthManager
 from .client import EngineError, MorphyClient
+from .doctor import collect_diagnostics, format_doctor_report
 from .formatting import format_csv, format_json, format_table
 
 import httpx
 
 
+def _run_doctor(argv: list[str]) -> None:
+    doc_parser = argparse.ArgumentParser(
+        prog="morphy doctor",
+        description="Inspect CLI, engine, local Ollama, Docker, and system readiness",
+    )
+    doc_parser.add_argument(
+        "--url",
+        default="http://127.0.0.1:8000",
+        help="Engine base URL (default: http://127.0.0.1:8000)",
+    )
+    doc_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output diagnostics as JSON",
+    )
+    args = doc_parser.parse_args(argv)
+    try:
+        report = collect_diagnostics(engine_url=args.url)
+    except ValueError as exc:
+        doc_parser.error(str(exc))
+    if args.json:
+        print(format_json(report))
+    else:
+        print(format_doctor_report(report))
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "doctor":
+        _run_doctor(sys.argv[2:])
+        return
+
     parser = argparse.ArgumentParser(
         prog="morphy",
         description="MORPHY — governed natural-language database terminal",
         epilog=(
             "Examples:\n"
             "  morphy                            Open the sample REPL\n"
+            "  morphy doctor                     Check CLI, engine, Ollama, and Docker readiness\n"
             "  morphy --database <UUID>          Query an organization database\n"
             "  morphy --sql 'SELECT 1'           Run one query and exit\n"
             "  morphy --sql 'SELECT 1' --json    Output results in JSON format\n"
@@ -53,7 +85,12 @@ def main():
     parser.add_argument(
         "--csv",
         action="store_true",
-        help="Output noninteractive query results as CSV",
+        help="Output noninteractive query results as CSV (formula-safe by default)",
+    )
+    parser.add_argument(
+        "--raw",
+        action="store_true",
+        help="Disable CSV formula-injection neutralization when using --csv",
     )
     args = parser.parse_args()
 
@@ -76,7 +113,14 @@ def main():
             if args.json:
                 print(format_json(result))
             elif args.csv:
-                print(format_csv(result["columns"], result["rows"]), end="")
+                print(
+                    format_csv(
+                        result["columns"],
+                        result["rows"],
+                        formula_safe=not args.raw,
+                    ),
+                    end="",
+                )
             else:
                 print(
                     format_table(
