@@ -32,7 +32,10 @@ def _run_doctor(argv: list[str]) -> None:
         help="Output diagnostics as JSON",
     )
     args = doc_parser.parse_args(argv)
-    report = collect_diagnostics(engine_url=args.url)
+    try:
+        report = collect_diagnostics(engine_url=args.url)
+    except ValueError as exc:
+        doc_parser.error(str(exc))
     if args.json:
         print(format_json(report))
     else:

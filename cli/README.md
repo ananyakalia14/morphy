@@ -68,6 +68,17 @@ The CLI uses `httpx`, `prompt-toolkit`, and OS `keyring` to support persisted Su
 - `/export <path.csv> [--raw]`: Export last query results as RFC-4180 CSV (formula-safe by default; pass `--raw` to disable formula-injection prefixing).
 - `/json`: Print last query results as formatted JSON.
 
+### Diagnostics & Local Model Readiness
+Check CLI/Python versions, sample vs. live control-plane database readiness, local Ollama models (`MORPHY_OLLAMA_URL`, `MORPHY_OLLAMA_MODEL`), Docker, and CPU/RAM/GPU:
+```bash
+morphy doctor
+morphy doctor --url https://morphy-engine.vercel.app --json
+```
+To run the local NL-to-SQL evaluation benchmark (from `backend/` with `MORPHY_TEST_OLLAMA=1` or default local engine):
+```bash
+python -m app.engine.evaluate
+```
+
 ### Scripting & Automation
 Run one-shot queries without entering interactive mode:
 ```bash

@@ -6,10 +6,28 @@ import platform
 import shutil
 import subprocess
 from typing import Any, Optional
+from urllib.parse import urlsplit
 import httpx
 
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_PINNED_MODEL = "qwen2.5-coder:7b"
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def validate_endpoint_url(url: str, *, label: str = "Engine URL") -> str:
+    """Validate http(s) URL, reject embedded userinfo, and disallow remote HTTP."""
+    endpoint = urlsplit(url.strip())
+    if endpoint.username is not None or endpoint.password is not None:
+        raise ValueError(f"{label} must not include embedded credentials (userinfo).")
+    if endpoint.scheme not in {"http", "https"} or not endpoint.hostname:
+        raise ValueError(f"{label} must be a valid http(s) URL.")
+    if endpoint.scheme != "https" and endpoint.hostname.lower() not in _LOOPBACK_HOSTS:
+        raise ValueError(
+            f"Use HTTPS or a loopback address (localhost/127.0.0.1) for {label}."
+        )
+    host = endpoint.hostname
+    port = f":{endpoint.port}" if endpoint.port else ""
+    return f"{endpoint.scheme}://{host}{port}"
 
 
 def _cli_version() -> str:
@@ -101,60 +119,110 @@ def _probe_docker() -> dict[str, Any]:
 
 
 def _probe_engine(engine_url: str) -> dict[str, Any]:
-    """Query `/api/health` on the configured MORPHY engine."""
-    url = engine_url.rstrip("/")
+    """Probe sample liveness (`/api/health`), sample NL capability (`/api/sample/schema`), and live DB readiness (`/api/engine/health`)."""
+    safe_url = validate_endpoint_url(engine_url, label="Engine URL")
+    result: dict[str, Any] = {
+        "url": safe_url,
+        "reachable": False,
+        "sample_ready": False,
+        "live_database_ready": False,
+        "freeform_available": None,
+    }
     try:
         with httpx.Client(timeout=3.0, follow_redirects=False) as http:
-            resp = http.get(f"{url}/api/health")
-        if resp.is_error:
-            return {"url": url, "reachable": True, "status_code": resp.status_code, "healthy": False}
-        data = resp.json()
-        info: dict[str, Any] = {
-            "url": url,
-            "reachable": True,
-            "healthy": True,
-            "status": data.get("status"),
-            "service": data.get("service"),
-            "version": data.get("version"),
-        }
-        if "capabilities" in data:
-            info["capabilities"] = data["capabilities"]
-        if "inference" in data:
-            info["inference"] = data["inference"]
-        return info
+            health_resp = http.get(f"{safe_url}/api/health")
+            result["reachable"] = True
+            if health_resp.is_error:
+                result["status_code"] = health_resp.status_code
+                return result
+            try:
+                health_data = health_resp.json()
+            except ValueError:
+                result["error"] = "InvalidJSON"
+                return result
+            if not isinstance(health_data, dict):
+                result["error"] = "InvalidHealthPayload"
+                return result
+
+            status_val = health_data.get("status")
+            service_val = health_data.get("service")
+            result["status"] = status_val
+            result["service"] = service_val
+            result["version"] = health_data.get("version")
+            result["sample_ready"] = status_val == "ready" and bool(service_val)
+
+            # Check sample generation availability without inventing /api/health fields
+            try:
+                schema_resp = http.get(f"{safe_url}/api/sample/schema")
+                if not schema_resp.is_error:
+                    schema_data = schema_resp.json()
+                    if isinstance(schema_data, dict) and "freeform_available" in schema_data:
+                        result["freeform_available"] = bool(schema_data["freeform_available"])
+            except Exception:
+                pass
+
+            # Check live control-plane database readiness separately
+            try:
+                live_resp = http.get(f"{safe_url}/api/engine/health")
+                result["live_status_code"] = live_resp.status_code
+                if not live_resp.is_error:
+                    live_data = live_resp.json()
+                    result["live_database_ready"] = (
+                        isinstance(live_data, dict) and live_data.get("status") == "ready"
+                    )
+            except Exception:
+                result["live_database_ready"] = False
+            return result
     except Exception as exc:
-        return {"url": url, "reachable": False, "healthy": False, "error": type(exc).__name__}
+        result["error"] = type(exc).__name__
+        return result
 
 
-def _probe_ollama(ollama_url: str = DEFAULT_OLLAMA_URL, pinned_model: str = DEFAULT_PINNED_MODEL) -> dict[str, Any]:
-    """Check local Ollama reachability and installed models without exposing env secrets."""
-    url = ollama_url.rstrip("/")
+def _probe_ollama(
+    ollama_url: Optional[str] = None,
+    pinned_model: Optional[str] = None,
+) -> dict[str, Any]:
+    """Check local Ollama reachability and configured/pinned model without exposing env secrets."""
+    raw_url = ollama_url or os.getenv("MORPHY_OLLAMA_URL") or DEFAULT_OLLAMA_URL
+    model = (pinned_model or os.getenv("MORPHY_OLLAMA_MODEL") or DEFAULT_PINNED_MODEL).strip()
+    try:
+        safe_url = validate_endpoint_url(raw_url, label="Ollama URL")
+    except ValueError as exc:
+        return {
+            "url": "(invalid URL)",
+            "reachable": False,
+            "pinned_model": model,
+            "pinned_installed": False,
+            "error": str(exc),
+        }
+
     try:
         with httpx.Client(timeout=2.5, follow_redirects=False) as http:
-            resp = http.get(f"{url}/api/tags")
+            resp = http.get(f"{safe_url}/api/tags")
         if resp.is_error:
-            return {"url": url, "reachable": False, "pinned_model": pinned_model, "pinned_installed": False}
-        models = [m.get("name", "") for m in resp.json().get("models", []) if m.get("name")]
+            return {"url": safe_url, "reachable": False, "pinned_model": model, "pinned_installed": False}
+        data = resp.json()
+        models = [m.get("name", "") for m in data.get("models", []) if isinstance(m, dict) and m.get("name")]
         pinned_installed = any(
-            m == pinned_model or m.startswith(f"{pinned_model}:")
+            m == model or m.startswith(f"{model}:")
             for m in models
         )
         return {
-            "url": url,
+            "url": safe_url,
             "reachable": True,
             "installed_models": models,
-            "pinned_model": pinned_model,
+            "pinned_model": model,
             "pinned_installed": pinned_installed,
         }
     except Exception:
-        return {"url": url, "reachable": False, "pinned_model": pinned_model, "pinned_installed": False}
+        return {"url": safe_url, "reachable": False, "pinned_model": model, "pinned_installed": False}
 
 
 def collect_diagnostics(
     *,
     engine_url: str = "http://127.0.0.1:8000",
-    ollama_url: str = DEFAULT_OLLAMA_URL,
-    pinned_model: str = DEFAULT_PINNED_MODEL,
+    ollama_url: Optional[str] = None,
+    pinned_model: Optional[str] = None,
 ) -> dict[str, Any]:
     """Collect safe runtime, engine, Ollama, Docker, and hardware diagnostics."""
     return {
@@ -195,19 +263,26 @@ def format_doctor_report(report: dict[str, Any]) -> str:
     else:
         lines.append("GPU:            none detected")
 
-    if engine.get("healthy"):
+    if engine.get("sample_ready"):
         lines.append(
-            f"Engine:         reachable at {engine['url']} "
-            f"(service={engine.get('service', 'unknown')}, version={engine.get('version', 'unknown')})"
+            f"Sample engine:  ready at {engine['url']} "
+            f"(service={engine.get('service')}, version={engine.get('version', 'unknown')})"
         )
-        if engine.get("capabilities"):
-            lines.append(f"Capabilities:   {engine['capabilities']}")
-        if engine.get("inference"):
-            lines.append(f"Inference:      {engine['inference']}")
+        if engine.get("live_database_ready"):
+            lines.append("Live database:  ready (control-plane database reachable)")
+        else:
+            code = engine.get("live_status_code")
+            detail = f"HTTP {code}" if code else "unavailable"
+            lines.append(f"Live database:  not ready ({detail}; sample mode only)")
+        if engine.get("freeform_available") is True:
+            lines.append("Sample NL gen:  enabled")
+        elif engine.get("freeform_available") is False:
+            lines.append("Sample NL gen:  disabled on engine (curated examples + manual SQL only)")
     elif engine.get("reachable"):
-        lines.append(f"Engine:         reachable at {engine['url']} (HTTP {engine.get('status_code')})")
+        err = engine.get("error") or f"HTTP {engine.get('status_code')}"
+        lines.append(f"Sample engine:  unhealthy at {engine['url']} ({err})")
     else:
-        lines.append(f"Engine:         not reachable at {engine['url']} ({engine.get('error', 'offline')})")
+        lines.append(f"Sample engine:  not reachable at {engine['url']} ({engine.get('error', 'offline')})")
 
     if ollama.get("reachable"):
         models = ollama.get("installed_models") or []
@@ -215,11 +290,12 @@ def format_doctor_report(report: dict[str, Any]) -> str:
         lines.append(f"Ollama:         reachable at {ollama['url']} (models: {models_str})")
         if not ollama.get("pinned_installed"):
             lines.append(
-                f"Model action:   pinned model '{ollama['pinned_model']}' not installed; "
+                f"Model action:   configured model '{ollama['pinned_model']}' not installed; "
                 f"run `ollama pull {ollama['pinned_model']}`"
             )
     else:
-        lines.append(f"Ollama:         not reachable at {ollama['url']}")
+        err_suffix = f" ({ollama['error']})" if ollama.get("error") else ""
+        lines.append(f"Ollama:         not reachable at {ollama['url']}{err_suffix}")
 
     if docker.get("running"):
         lines.append(f"Docker:         running (server {docker.get('server_version')})")
