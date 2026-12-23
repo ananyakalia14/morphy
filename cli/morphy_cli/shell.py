@@ -276,23 +276,20 @@ def _handle_command(ctx: ShellContext, line: str, session: Optional[PromptSessio
         if not ctx.active_db_id:
             return "Select a database first with /use-db <id> before configuring a connection."
         parts = cmd.split(maxsplit=1)
-        deprecated_inline = False
         if len(parts) >= 2 and parts[1].strip():
-            uri = parts[1].strip()
-            deprecated_inline = True
-        else:
-            if session:
-                uri = session.prompt("PostgreSQL URI (hidden): ", is_password=True).strip()
-            else:
-                uri = getpass.getpass("PostgreSQL URI (hidden): ").strip()
-            if not uri:
-                return "Cancelled: no connection URI provided."
+            return (
+                "Inline `/connect <uri>` is disabled so database credentials are never stored in shell history. "
+                "Run `/connect` with no arguments to enter the URI via a hidden prompt."
+            )
+        try:
+            uri = getpass.getpass("PostgreSQL URI (hidden): ").strip()
+        except (KeyboardInterrupt, EOFError):
+            return "Cancelled."
+        if not uri:
+            return "Cancelled: no connection URI provided."
         try:
             res = ctx.client.connect_database(uri)
-            msg = f"Connected successfully. Reflected {res.get('tables', 0)} tables."
-            if deprecated_inline:
-                msg += "\nNote: Passing a URI inline on /connect is deprecated because it enters shell history. Run `/connect` with no arguments for a hidden prompt."
-            return msg
+            return f"Connected successfully. Reflected {res.get('tables', 0)} tables."
         except EngineError as err:
             return f"Connection error: {err.detail}"
 

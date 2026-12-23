@@ -50,6 +50,10 @@ class MorphyClient:
 
     def _validate_endpoint(self, url: str) -> None:
         endpoint = urlsplit(url)
+        if endpoint.username is not None or endpoint.password is not None:
+            raise SystemExit(
+                "Engine URL must not include embedded credentials (userinfo)."
+            )
         if endpoint.scheme not in {"http", "https"} or not endpoint.hostname:
             raise SystemExit("Engine URL must be a valid http(s) URL.")
         if endpoint.scheme != "https" and endpoint.hostname.lower() not in {
@@ -60,6 +64,15 @@ class MorphyClient:
             raise SystemExit(
                 "Use HTTPS or a loopback address (localhost/127.0.0.1) for remote engines."
             )
+
+    @staticmethod
+    def _safe_url_label(url: str) -> str:
+        endpoint = urlsplit(url)
+        if endpoint.scheme and endpoint.netloc:
+            host = endpoint.hostname or ""
+            port = f":{endpoint.port}" if endpoint.port else ""
+            return f"{endpoint.scheme}://{host}{port}"
+        return "(invalid URL)"
 
     def _get_token(self) -> Optional[str]:
         if callable(self._token_source):
@@ -114,12 +127,13 @@ class MorphyClient:
         content: Optional[bytes] = None,
         headers: Optional[dict[str, str]] = None,
         retryable: bool = False,
+        retry_connect_only: bool = False,
     ) -> Any:
         req_headers = self._build_headers()
         if headers:
             req_headers.update(headers)
 
-        max_attempts = 2 if retryable else 1
+        max_attempts = 2 if (retryable or retry_connect_only) else 1
         response = None
         for attempt in range(max_attempts):
             try:
@@ -138,16 +152,24 @@ class MorphyClient:
                 if attempt + 1 < max_attempts:
                     time.sleep(0.25)
                     continue
-                raise EngineError(503, f"Cannot connect to engine at {self.base_url}. Service unavailable.") from err
+                raise EngineError(
+                    503,
+                    f"Cannot connect to engine at {self._safe_url_label(self.base_url)}. Service unavailable.",
+                ) from err
             except httpx.TimeoutException as err:
-                if attempt + 1 < max_attempts:
+                if retryable and not retry_connect_only and attempt + 1 < max_attempts:
                     time.sleep(0.25)
                     continue
                 raise EngineError(504, "Engine request timed out.") from err
             except httpx.HTTPError as err:
                 raise EngineError(500, f"HTTP communication failed: {err}") from err
 
-            if retryable and response.status_code in {502, 503, 504} and attempt + 1 < max_attempts:
+            if (
+                retryable
+                and not retry_connect_only
+                and response.status_code in {502, 503, 504}
+                and attempt + 1 < max_attempts
+            ):
                 time.sleep(0.25)
                 continue
             break
@@ -189,7 +211,7 @@ class MorphyClient:
             "POST",
             self.prefix + "/generate",
             payload=payload,
-            retryable=True,
+            retry_connect_only=True,
         )
 
     def query(self, sql: str) -> dict[str, Any]:

@@ -46,7 +46,7 @@ The CLI uses `httpx`, `prompt-toolkit`, and OS `keyring` to support persisted Su
 - `/use-org <id|name>`: Switch active organization context.
 - `/dbs`: List databases registered in active organization.
 - `/use-db <id|name|sample>`: Switch target database context (or return to sample workspace).
-- `/connect`: Save and verify target PostgreSQL connection via hidden prompt (admin). Inline `/connect <uri>` is deprecated to avoid shell history.
+- `/connect`: Save and verify target PostgreSQL connection via hidden prompt (admin). Inline `/connect <uri>` is rejected so credentials never enter shell history (breaking change from earlier inline usage).
 - `/import <path>`: Ingest UTF-8 CSV or Parquet data up to 1 MB into SQLite target database (admin).
 
 ### Team & Collaboration

@@ -486,7 +486,8 @@ class TestHandleCommand:
     def test_connect(self):
         ctx = create_test_context(is_live=True)
         ctx.active_db_id = "test-uuid"
-        result = _handle_command(ctx, "/connect postgresql://readonly@localhost/db")
+        with patch("getpass.getpass", return_value="postgresql://readonly@localhost/db"):
+            result = _handle_command(ctx, "/connect")
         assert "Connected successfully" in result
 
     def test_import_missing_file(self):
@@ -981,12 +982,19 @@ class TestP106Hardening:
         with pytest.raises(SystemExit):
             MorphyClient("http://remote.host:8000")
 
+    def test_url_userinfo_rejected(self):
+        with pytest.raises(SystemExit):
+            MorphyClient("https://user:secret@remote.host:8000")
+        from morphy_cli.auth import AuthError, AuthManager
+        with pytest.raises(AuthError):
+            AuthManager(supabase_url="https://user:secret@remote.supabase.co", supabase_key="anon")
+
     def test_auth_remote_http_rejected(self):
         from morphy_cli.auth import AuthError, AuthManager
         with pytest.raises(AuthError):
             AuthManager(supabase_url="http://remote.supabase.co", supabase_key="anon")
 
-    def test_safe_get_and_generate_retry_once_but_query_does_not(self):
+    def test_safe_get_and_generate_retry_rules(self):
         import httpx
         c = MorphyClient("http://127.0.0.1:8000")
         ok_resp = MagicMock()
@@ -998,10 +1006,27 @@ class TestP106Hardening:
             assert c.health() == {"status": "ready"}
             assert mock_get.call_count == 2
 
+        # generate retries pre-send ConnectError once
         with patch.object(c._http, "post", side_effect=[httpx.ConnectError("flaky"), ok_resp]) as mock_post:
             assert c.generate("total revenue") == {"status": "ready"}
             assert mock_post.call_count == 2
 
+        # generate does NOT retry ReadTimeout or 503 after server may have started inference
+        with patch.object(c._http, "post", side_effect=httpx.ReadTimeout("slow")) as mock_timeout:
+            with pytest.raises(EngineError) as exc:
+                c.generate("total revenue")
+            assert exc.value.status_code == 504
+            assert mock_timeout.call_count == 1
+
+        err_503 = MagicMock(is_error=True, status_code=503)
+        err_503.json.return_value = {"detail": "busy"}
+        with patch.object(c._http, "post", return_value=err_503) as mock_503:
+            with pytest.raises(EngineError) as exc:
+                c.generate("total revenue")
+            assert exc.value.status_code == 503
+            assert mock_503.call_count == 1
+
+        # query never retries
         with patch.object(c._http, "post", side_effect=httpx.ConnectError("lost")) as mock_query_post:
             with pytest.raises(EngineError) as exc:
                 c.query("SELECT 1")
@@ -1009,12 +1034,16 @@ class TestP106Hardening:
             assert mock_query_post.call_count == 1
         c.close()
 
-    def test_csv_formula_safe_and_raw(self, tmp_path):
-        safe = format_csv(["col", "val"], [["=cmd()", "+1"], ["-2", "@sum"]])
+    def test_csv_formula_safe_headers_whitespace_control_and_raw(self, tmp_path):
+        safe = format_csv(
+            ["=hdr()", "val"],
+            [["=cmd()", " +1"], ["\t-2", "\x01@sum"]],
+        )
+        assert "'=hdr()" in safe
         assert "'=cmd()" in safe
-        assert "'+1" in safe
-        assert "'-2" in safe
-        assert "'@sum" in safe
+        assert "' +1" in safe
+        assert "'\t-2" in safe
+        assert "'\x01@sum" in safe
 
         raw = format_csv(["col"], [["=1+1"]], formula_safe=False)
         assert raw.strip().splitlines()[1] == "=1+1"
@@ -1028,15 +1057,24 @@ class TestP106Hardening:
         assert "'=1+1" in safe_path.read_text(encoding="utf-8")
         assert raw_path.read_text(encoding="utf-8").strip().splitlines()[1] == "=1+1"
 
-    def test_connect_secure_prompt_and_inline_deprecation(self):
+    def test_connect_rejects_inline_and_preserves_history(self):
+        from prompt_toolkit.history import InMemoryHistory
+
         ctx = create_test_context(is_live=True)
         ctx.active_db_id = "test-uuid"
-        with patch("getpass.getpass", return_value="postgresql://readonly@localhost/db") as mock_gp:
-            res = _handle_command(ctx, "/connect")
-            mock_gp.assert_called_once()
-            assert "Connected successfully" in res
-            assert "deprecated" not in res.lower()
+        history = InMemoryHistory()
+        history.append_string("/connect")
+        mock_session = MagicMock()
+        mock_session.history = history
 
-        inline_res = _handle_command(ctx, "/connect postgresql://readonly@localhost/db")
-        assert "Connected successfully" in inline_res
-        assert "deprecated" in inline_res.lower()
+        with patch.object(ctx.client, "connect_database") as mock_conn:
+            rejected = _handle_command(ctx, "/connect postgresql://user:pass@localhost/db", session=mock_session)
+            mock_conn.assert_not_called()
+            assert "disabled" in rejected.lower()
+
+        with patch("getpass.getpass", return_value="postgresql://readonly:secret@localhost/db") as mock_gp:
+            res = _handle_command(ctx, "/connect", session=mock_session)
+            mock_gp.assert_called_once()
+            mock_session.prompt.assert_not_called()
+            assert "Connected successfully" in res
+            assert all("secret" not in item for item in history.get_strings())

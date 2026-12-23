@@ -41,14 +41,20 @@ def format_table(columns: list[str], rows: list[list], row_count: int, elapsed_m
     return "\n".join(lines)
 
 
-_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
 
 
 def _csv_cell(value: Any, *, formula_safe: bool) -> Any:
     if value is None:
         return ""
-    if formula_safe and isinstance(value, str) and value.startswith(_FORMULA_PREFIXES):
-        return "'" + value
+    if formula_safe and isinstance(value, str):
+        if value.startswith(_FORMULA_PREFIXES) or (
+            len(value) > 0 and ord(value[0]) < 32
+        ):
+            return "'" + value
+        stripped = value.lstrip(" \t\r\n")
+        if stripped.startswith(_FORMULA_PREFIXES):
+            return "'" + value
     return value
 
 

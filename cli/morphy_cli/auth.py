@@ -98,6 +98,8 @@ class AuthManager:
         cfg_url, cfg_key = load_config()
         self.supabase_url = (supabase_url or cfg_url).rstrip("/")
         endpoint = urlsplit(self.supabase_url)
+        if endpoint.username is not None or endpoint.password is not None:
+            raise AuthError("Supabase URL must not include embedded credentials (userinfo).")
         if endpoint.scheme not in {"http", "https"} or not endpoint.hostname:
             raise AuthError("Supabase URL must be a valid http(s) URL.")
         if endpoint.scheme != "https" and endpoint.hostname.lower() not in {
