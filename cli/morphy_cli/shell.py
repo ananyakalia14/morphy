@@ -83,6 +83,7 @@ Available commands:
     /export <file.csv> [--raw] Export last query result to CSV (formula-safe by default)
 
   Session Control:
+    /doctor                    Check CLI, engine, Ollama, Docker, and system readiness
     /exit or /quit             Leave the session
 
 Tips:
@@ -167,6 +168,11 @@ def _handle_command(ctx: ShellContext, line: str, session: Optional[PromptSessio
 
     if cmd == "/help":
         return _HELP_TEXT
+
+    if cmd == "/doctor":
+        from .doctor import collect_diagnostics, format_doctor_report
+
+        return format_doctor_report(collect_diagnostics(engine_url=ctx.client.base_url))
 
     # ── Status ──────────────────────────────────────────────────────────
     if cmd == "/status":
