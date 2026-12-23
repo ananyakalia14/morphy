@@ -34,11 +34,12 @@ def test_offline_anchors_survive_redis_unavailability(monkeypatch):
     tables = {"a": {"id": "int"}, "b": {"id": "int"}, "c": {"id": "int"}}
     monkeypatch.setattr(
         retrieval, "encode_context",
-        lambda question, schema: (sorted(schema), Embeddings(), unit_vector(1)),
+        lambda question, schema, scope, revision: (sorted(schema), Embeddings(), unit_vector(1)),
     )
+    monkeypatch.setenv("MORPHY_EMBEDDING_REVISION", "a" * 40)
     remote = AsyncMock(return_value=None)
     monkeypatch.setattr(vector_search, "search", remote)
-    assert asyncio.run(retrieval.semantic_anchors("test question", tables, database_id="db")) == ["b", "c"]
+    assert asyncio.run(retrieval.semantic_anchors("test question", tables, database_id="db", scope="scope")) == ["b", "c"]
     assert remote.await_args.args[:2] == ("db", tables)
 
 
@@ -70,7 +71,7 @@ def test_redis_hnsw_filters_by_permitted_schema(monkeypatch):
                 for db, tables in scopes:
                     scope = vector_search.fingerprint(db, tables)
                     await redis.delete(
-                        "morphy:schema-ready:v1:" + scope,
+                        "morphy:schema-ready:v2:" + scope,
                         *(vector_search.PREFIX + scope + ":" + str(i) for i in range(len(tables))),
                     )
 
