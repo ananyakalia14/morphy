@@ -8,9 +8,11 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 
-def generation_key(database, question, model, schema, policy, edges, *, dialect="postgres", source_schema=None):
+def generation_key(database, question, model, schema, policy, edges, *, dialect="postgres", source_schema=None, org_id=None, embedding_revision=None):
     payload = [
-        "v3",
+        "v4",
+        str(org_id),
+        embedding_revision,
         dialect,
         source_schema,
         str(database),

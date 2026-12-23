@@ -1,6 +1,5 @@
 """Build the model context exclusively from the caller's effective schema."""
 
-from collections import deque
 from hashlib import blake2s
 import json
 import re
@@ -11,7 +10,7 @@ from sqlglot.errors import SqlglotError
 
 from .security import compile_query, physical_tables
 from sqlglot.optimizer.scope import traverse_scope
-from .retrieval import semantic_anchors
+from .retrieval import retrieve_context, select_context
 from .model_provider import DisabledProvider, ModelProvider, ProviderUnavailable, create_provider
 from .csv_queries import numeric_candidates, validate_numeric_operations
 
@@ -60,42 +59,6 @@ def alias(name, namespace, fallback):
     terms = [VOCABULARY[w] for w in words(name) if w in VOCABULARY]
     suffix = blake2s((namespace + "/" + name).encode(), digest_size=5).hexdigest()
     return "_".join(terms or [fallback]) + "_" + suffix
-
-
-def select_context(question, tables, edges, semantic=()):
-    if len(tables) <= 12:
-        return tables
-    tokens = set(words(question))
-    scores = {
-        t: 4 * len(tokens.intersection(words(t)))
-        + len(tokens.intersection(words(" ".join(cols))))
-        for t, cols in tables.items()
-    }
-    anchors = sorted((t for t in tables if scores[t]), key=lambda t: (-scores[t], t))[
-        :8
-    ]
-    anchors.extend(t for t in semantic if t not in anchors)
-    if not anchors:
-        return tables
-    graph = {t: set() for t in tables}
-    for a, ac, b, bc in edges:
-        if ac in tables.get(a, {}) and bc in tables.get(b, {}):
-            graph[a].add(b)
-            graph[b].add(a)
-    selected = {anchors[0]}
-    for anchor in anchors[1:]:
-        queue = deque([(anchor, [anchor])])
-        seen = {anchor}
-        while queue:
-            node, path = queue.popleft()
-            if node in selected:
-                selected.update(path)
-                break
-            for neighbor in sorted(graph[node] - seen):
-                seen.add(neighbor)
-                queue.append((neighbor, path + [neighbor]))
-        selected.add(anchor)
-    return {t: tables[t] for t in sorted(selected)}
 
 
 class Glossary:
@@ -156,22 +119,17 @@ class Glossary:
 
 async def draft(
     config, question, reflected, policy, edges, validate_plan=None, *,
-    result_dialect="postgres", source_schema=None, database_id=None, provider: ModelProvider | None = None,
+    result_dialect="postgres", source_schema=None, database_id=None, org_id=None, provider: ModelProvider | None = None,
 ):
     provider = provider if provider is not None else create_provider(config)
     if isinstance(provider, DisabledProvider):
         raise ProviderUnavailable("Local model generation is disabled.")
-    permitted = {
-        t: {c: reflected[t][c] for c in cols if c in reflected[t]}
-        for t, cols in policy["table_columns"].items()
-        if t in reflected
-    }
-    permitted = {t: c for t, c in permitted.items() if c}
-    anchors = await semantic_anchors(question, permitted, database_id=database_id)
-    context = select_context(question, permitted, edges, anchors)
+    context, context_edges = await retrieve_context(
+        question, reflected, policy, edges, database_id=database_id, org_id=org_id
+    )
     if not context:
-        raise ValueError("No permitted columns")
-    glossary = Glossary(context, edges)
+        raise ValueError("No relevant permitted schema; narrow the question")
+    glossary = Glossary(context, context_edges)
     guide_data = {"tables": glossary.schema, "foreign_keys": glossary.joins}
     csv_rules = ""
     measures = set()
