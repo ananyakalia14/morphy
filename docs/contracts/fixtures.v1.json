@@ -1,0 +1,195 @@
+{
+  "description": "Captured from TestClient; live CSV cases mock authorization/control-plane and audit only, use actual CSV planner/compiler/executor. Synthetic only. Timing, request ID and SQL formatting are illustrative, not stable assertions.",
+  "cases": [
+    {
+      "name": "sample_health",
+      "method": "GET",
+      "path": "/api/health",
+      "request": null,
+      "status": 200,
+      "response": {
+        "status": "ready",
+        "service": "sample",
+        "version": "0.3.0"
+      }
+    },
+    {
+      "name": "sample_schema",
+      "method": "GET",
+      "path": "/api/sample/schema",
+      "request": null,
+      "status": 200,
+      "response": {
+        "name": "Commerce / sample",
+        "dialect": "SQLite",
+        "tables": {
+          "orders": {
+            "id": "INT",
+            "customer_id": "INT",
+            "product": "TEXT",
+            "amount": "REAL",
+            "region": "TEXT",
+            "status": "TEXT",
+            "ordered_at": "TEXT"
+          },
+          "customers": {
+            "id": "INT",
+            "name": "TEXT",
+            "region": "TEXT",
+            "plan": "TEXT"
+          }
+        },
+        "examples": [
+          "Revenue by product",
+          "Monthly revenue",
+          "Top customers",
+          "Recent orders"
+        ],
+        "policy": {
+          "region": "APAC",
+          "mode": "QUERY_ONLY",
+          "restricted_columns": [
+            "customers.email"
+          ],
+          "max_rows": 100
+        },
+        "generation": "Curated examples + SQL editor",
+        "freeform_available": false
+      }
+    },
+    {
+      "name": "sample_generate",
+      "method": "POST",
+      "path": "/api/sample/generate",
+      "request": {
+        "question": "Revenue by product"
+      },
+      "status": 200,
+      "response": {
+        "sql": "SELECT product, ROUND(SUM(amount), 2) AS revenue FROM orders WHERE status = 'paid' GROUP BY product ORDER BY revenue DESC",
+        "provider": "curated example"
+      }
+    },
+    {
+      "name": "sample_query",
+      "method": "POST",
+      "path": "/api/sample/query",
+      "request": {
+        "sql": "SELECT COUNT(*) AS total FROM orders"
+      },
+      "status": 200,
+      "response": {
+        "id": "000000000000",
+        "columns": [
+          "total"
+        ],
+        "rows": [
+          [
+            10
+          ]
+        ],
+        "sql": "SELECT\n  *\nFROM (\n  SELECT\n    COUNT(*) AS \"total\"\n  FROM (\n    SELECT\n      id,\n      customer_id,\n      product,\n      amount,\n      region,\n      status,\n      ordered_at\n    FROM orders\n    WHERE\n      region = 'APAC'\n  ) AS orders\n) AS governed\nLIMIT 100",
+        "elapsed_ms": 0,
+        "row_count": 1,
+        "row_cap": 100
+      }
+    },
+    {
+      "name": "sample_disabled",
+      "method": "POST",
+      "path": "/api/sample/ask",
+      "request": {
+        "question": "total revenue"
+      },
+      "status": 422,
+      "response": {
+        "detail": "Hosted model generation is disabled. Use a curated example or the SQL editor; free-form Ollama questions are available locally."
+      }
+    },
+    {
+      "name": "sample_denied",
+      "method": "POST",
+      "path": "/api/sample/query",
+      "request": {
+        "sql": "SELECT email FROM customers"
+      },
+      "status": 422,
+      "response": {
+        "detail": "Column 'email' could not be resolved. Line: 1, Col: 12"
+      }
+    },
+    {
+      "name": "live_csv_schema",
+      "method": "GET",
+      "path": "/api/engine/databases/{database_id}/schema",
+      "request": null,
+      "status": 200,
+      "response": {
+        "dialect": "sqlite",
+        "tables": {
+          "records": {
+            "region": "TEXT",
+            "revenue": "TEXT"
+          }
+        },
+        "question_examples": [
+          "How many records are there?",
+          "Count records by region",
+          "What is the average revenue by region?",
+          "Top 5 by revenue"
+        ]
+      }
+    },
+    {
+      "name": "live_csv_generate",
+      "method": "POST",
+      "path": "/api/engine/databases/{database_id}/generate",
+      "request": {
+        "question": "How many records?",
+        "include_clarification": true
+      },
+      "status": 200,
+      "response": {
+        "sql": "SELECT COUNT(*) AS row_count FROM records",
+        "provider": "morphy-template",
+        "requires_execution": true,
+        "attempts": 0,
+        "cache": "miss"
+      }
+    },
+    {
+      "name": "live_csv_query",
+      "method": "POST",
+      "path": "/api/engine/databases/{database_id}/query",
+      "request": {
+        "sql": "SELECT COUNT(*) AS total FROM records"
+      },
+      "status": 200,
+      "response": {
+        "sql": "SELECT\n  *\nFROM (\n  SELECT\n    COUNT(*) AS \"total\"\n  FROM (\n    SELECT\n      \"region\",\n      \"revenue\"\n    FROM \"main\".\"records\"\n  ) AS \"records\"\n) AS governed\nLIMIT 1000",
+        "columns": [
+          "total"
+        ],
+        "rows": [
+          [
+            3
+          ]
+        ],
+        "row_count": 1,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "name": "live_csv_disabled",
+      "method": "POST",
+      "path": "/api/engine/databases/{database_id}/generate",
+      "request": {
+        "question": "Describe the entire dataset creatively"
+      },
+      "status": 422,
+      "response": {
+        "detail": "This question needs a model. Hosted mode supports common CSV analytics and the SQL editor; try a starter question."
+      }
+    }
+  ]
+}

@@ -126,3 +126,8 @@ Direct profile and invitation writes remain disallowed. Invitation actions write
 Install `backend/requirements-parquet.txt` on the engine. PUT a raw file to `/engine/databases/{id}/import` with Content-Type `application/vnd.apache.parquet`. The target must be a registered SQLite import and the caller an organization administrator. Missing dependencies return 503. Invalid files return 422 and leave the previous import intact.
 
 Limits are 1 MB per upload, 20,000 rows, 64 flat columns and 16 MB declared expanded data. Strings, numbers, booleans, dates and timestamps are supported. Nested and binary fields are rejected. Data is normalized into the existing encrypted CSV-backed records table with TEXT fields and the same column-name, field-size and normalized 1 MB limits. Empty strings and nulls become SQL NULL. Query and dashboard permissions use the existing engine checks.
+
+
+## Frozen v1 contract and examples
+
+See [contracts/README.md](contracts/README.md), [generated OpenAPI snapshot](contracts/openapi.v1.json), and [synthetic response fixtures](contracts/fixtures.v1.json). This records the shipped v1 surface, not proposed v2 endpoints.
