@@ -2,8 +2,10 @@
 
 from importlib.metadata import PackageNotFoundError, version as pkg_version
 import os
+from pathlib import Path
 import platform
 import shutil
+import socket
 import subprocess
 from typing import Any, Optional
 from urllib.parse import urlsplit
@@ -11,6 +13,17 @@ import httpx
 
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_PINNED_MODEL = "qwen2.5-coder:7b"
+_HF_MODELS = (
+    "sentence-transformers/all-MiniLM-L6-v2",
+    "cross-encoder/ms-marco-MiniLM-L6-v2",
+)
+_LOCAL_SERVICE_PORTS = (
+    ("postgres", 55422),
+    ("mysql", 55336),
+    ("mariadb", 55337),
+    ("redis", 56380),
+    ("redis_stack", 56379),
+)
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
@@ -110,7 +123,7 @@ def _probe_docker() -> dict[str, Any]:
             ["docker", "info", "--format", "{{.ServerVersion}}"],
             capture_output=True,
             text=True,
-            timeout=3.0,
+            timeout=8.0,
             check=False,
         )
         if proc.returncode == 0 and proc.stdout.strip():
@@ -224,13 +237,49 @@ def _probe_ollama(
         return {"url": safe_url, "reachable": False, "pinned_model": model, "pinned_installed": False}
 
 
+def _probe_hf_cache() -> dict[str, dict[str, Any]]:
+    """Inspect local HuggingFace hub cache for offline embedding/reranker snapshots."""
+    hf_home = os.getenv("HF_HUB_CACHE") or os.getenv("HUGGINGFACE_HUB_CACHE")
+    cache_root = Path(hf_home) if hf_home else Path.home() / ".cache" / "huggingface" / "hub"
+    results: dict[str, dict[str, Any]] = {}
+    for repo_id in _HF_MODELS:
+        folder = cache_root / ("models--" + repo_id.replace("/", "--"))
+        snapshots_dir = folder / "snapshots"
+        ref_main = folder / "refs" / "main"
+        revisions: list[str] = []
+        if snapshots_dir.is_dir():
+            revisions = sorted(p.name for p in snapshots_dir.iterdir() if p.is_dir())
+        has_ref_main = ref_main.is_file()
+        results[repo_id] = {
+            "cached": bool(revisions),
+            "revisions": revisions,
+            "has_ref_main": has_ref_main,
+            "offline_repo_lookup_ready": bool(revisions) and has_ref_main,
+        }
+    return results
+
+
+def _probe_local_services() -> dict[str, dict[str, Any]]:
+    """Probe loopback test-stack TCP ports without sending credentials."""
+    out: dict[str, dict[str, Any]] = {}
+    for name, port in _LOCAL_SERVICE_PORTS:
+        reachable = False
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.4):
+                reachable = True
+        except OSError:
+            reachable = False
+        out[name] = {"port": port, "reachable": reachable}
+    return out
+
+
 def collect_diagnostics(
     *,
     engine_url: str = "http://127.0.0.1:8000",
     ollama_url: Optional[str] = None,
     pinned_model: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Collect safe runtime, engine, Ollama, Docker, and hardware diagnostics."""
+    """Collect safe runtime, engine, Ollama, HF cache, local DB ports, Docker, and hardware diagnostics."""
     return {
         "cli": {
             "version": _cli_version(),
@@ -244,6 +293,8 @@ def collect_diagnostics(
         },
         "engine": _probe_engine(engine_url),
         "ollama": _probe_ollama(ollama_url=ollama_url, pinned_model=pinned_model),
+        "hf_cache": _probe_hf_cache(),
+        "local_services": _probe_local_services(),
         "docker": _probe_docker(),
     }
 
@@ -309,5 +360,22 @@ def format_doctor_report(report: dict[str, Any]) -> str:
         lines.append("Docker:         installed, daemon not running (start Docker Desktop for local Supabase)")
     else:
         lines.append("Docker:         not installed")
+
+    hf_cache = report.get("hf_cache") or {}
+    for repo_id, info in hf_cache.items():
+        if info.get("cached"):
+            rev = info["revisions"][0][:12]
+            warn = "" if info.get("has_ref_main") else " (missing refs/main; use snapshot path offline)"
+            lines.append(f"HF model:       {repo_id} cached ({rev}){warn}")
+        else:
+            lines.append(f"HF model:       {repo_id} not cached locally")
+
+    local_services = report.get("local_services") or {}
+    if local_services:
+        svc_summary = ", ".join(
+            f"{name}:{info['port']}={'up' if info['reachable'] else 'down'}"
+            for name, info in local_services.items()
+        )
+        lines.append(f"Local ports:    {svc_summary}")
 
     return "\n".join(lines)

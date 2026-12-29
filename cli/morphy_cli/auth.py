@@ -1,5 +1,6 @@
 """Authentication and session management for MORPHY CLI using Supabase Auth and OS keyring."""
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -249,16 +250,33 @@ class AuthManager:
         self._store_refresh_token(session.refresh_token, session)
         return session
 
+    @staticmethod
+    def _jwt_exp(token: str) -> Optional[float]:
+        """Read unverified JWT `exp` claim strictly for local expiry hints."""
+        parts = token.split(".")
+        if len(parts) != 3:
+            return None
+        try:
+            padded = parts[1] + "=" * (-len(parts[1]) % 4)
+            claims = json.loads(base64.urlsafe_b64decode(padded))
+            exp = claims.get("exp")
+            if isinstance(exp, (int, float)) and not isinstance(exp, bool):
+                return float(exp)
+        except Exception:
+            return None
+        return None
+
     def restore_session(self) -> Optional[Session]:
         """Attempt to restore or refresh a session from saved token."""
         env_token = os.getenv("MORPHY_ACCESS_TOKEN")
         if env_token:
+            exp = self._jwt_exp(env_token)
             self.current_session = Session(
                 access_token=env_token,
                 refresh_token="",
                 user_id="",
                 email="",
-                expires_at=time.time() + 86400,
+                expires_at=exp if exp is not None else time.time() + 86400,
             )
             return self.current_session
 

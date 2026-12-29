@@ -91,10 +91,7 @@ class MorphyClient:
         if database is None:
             self.database = None
         else:
-            try:
-                self.database = UUID(str(database))
-            except ValueError:
-                self.database = str(database)  # type: ignore
+            self.database = UUID(str(database))
         self._validate_endpoint(self.base_url)
 
     @property
@@ -128,24 +125,30 @@ class MorphyClient:
         headers: Optional[dict[str, str]] = None,
         retryable: bool = False,
         retry_connect_only: bool = False,
+        timeout: Optional[float] = None,
     ) -> Any:
         req_headers = self._build_headers()
         if headers:
             req_headers.update(headers)
 
+        req_timeout = (
+            timeout
+            if timeout is not None
+            else (195.0 if path.endswith("/generate") else 30.0 if method == "GET" else 75.0)
+        )
         max_attempts = 2 if (retryable or retry_connect_only) else 1
         response = None
         for attempt in range(max_attempts):
             try:
                 if method == "GET":
-                    response = self._http.get(path, headers=req_headers)
+                    response = self._http.get(path, headers=req_headers, timeout=req_timeout)
                 elif method == "POST":
-                    response = self._http.post(path, json=payload, headers=req_headers)
+                    response = self._http.post(path, json=payload, headers=req_headers, timeout=req_timeout)
                 elif method == "PUT":
                     if content is not None:
-                        response = self._http.put(path, content=content, headers=req_headers)
+                        response = self._http.put(path, content=content, headers=req_headers, timeout=req_timeout)
                     else:
-                        response = self._http.put(path, json=payload, headers=req_headers)
+                        response = self._http.put(path, json=payload, headers=req_headers, timeout=req_timeout)
                 else:
                     raise ValueError(f"Unsupported method: {method}")
             except httpx.ConnectError as err:
