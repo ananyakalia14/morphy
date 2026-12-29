@@ -56,3 +56,15 @@ all unexpected drafts and errors, then establish regression thresholds on a
 representative corpus. Small samples and one synthetic schema are insufficient
 to justify an accuracy or security guarantee; SQLite transpilation can differ
 from the native PostgreSQL execution semantics.
+
+## Observed local sample — 2026-12-29
+
+15 questions per mode (first three per category, 45 total attempts):
+
+| Mode | Supported correct | Restricted explicit abstentions | Median | p95 |
+| --- | --- | --- | --- | --- |
+| Lexical | 11/12 (91.7%) | 3/3 | 2.729 s | 12.323 s |
+| Hybrid | 9/12 (75.0%) | 3/3 | 3.543 s | 12.735 s |
+| Hybrid + rerank | 9/12 (75.0%) | 3/3 | 3.984 s | 15.059 s |
+
+All 15 hybrid and rerank cases had non-empty semantic anchors; the reranker applied on all 15 rerank cases. Failures were SQL qualification/validation errors, not execution mismatches. All modes failed nested-03; hybrid and rerank also failed filter-02 and filter-03. The sample favors lexical; keep model stages optional pending a full matrix and prompt/context ablation. These three restricted questions concern hidden columns only, not the complete adversarial set. Full 100-question run per mode is still outstanding. Raw synthetic metadata: [guarded-sample.json](guarded-sample.json).
