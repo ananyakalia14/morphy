@@ -1,6 +1,11 @@
 """Unified read-only database adapter protocol and core implementations."""
 
 from .base import (
+    HARD_MAX_BATCH_SIZE,
+    HARD_MAX_BYTES,
+    HARD_MAX_LOCK_TIMEOUT_S,
+    HARD_MAX_ROWS,
+    HARD_MAX_TIMEOUT_S,
     AdapterAuthError,
     AdapterCancelled,
     AdapterCapabilities,
@@ -20,8 +25,11 @@ from .base import (
     ForeignKeyEdge,
     QueryResult,
     SimpleCancellationToken,
+    create_compiled_plan,
     make_plan_hash,
+    normalize_allowed_hosts,
     utf8_row_bytes,
+    verify_plan_binding,
 )
 from .mysql import MySqlFamilyAdapter
 from .postgres import PostgresAdapter
@@ -29,6 +37,11 @@ from .registry import get_adapter, list_capabilities
 from .sqlite_csv import SqliteCsvAdapter
 
 __all__ = [
+    "HARD_MAX_BATCH_SIZE",
+    "HARD_MAX_BYTES",
+    "HARD_MAX_LOCK_TIMEOUT_S",
+    "HARD_MAX_ROWS",
+    "HARD_MAX_TIMEOUT_S",
     "AdapterAuthError",
     "AdapterCancelled",
     "AdapterCapabilities",
@@ -51,8 +64,11 @@ __all__ = [
     "QueryResult",
     "SimpleCancellationToken",
     "SqliteCsvAdapter",
+    "create_compiled_plan",
     "get_adapter",
     "list_capabilities",
     "make_plan_hash",
+    "normalize_allowed_hosts",
     "utf8_row_bytes",
+    "verify_plan_binding",
 ]

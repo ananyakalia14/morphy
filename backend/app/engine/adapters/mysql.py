@@ -23,22 +23,10 @@ from .base import (
     ExecutionLimits,
     ForeignKeyEdge,
     QueryResult,
+    normalize_allowed_hosts,
     utf8_row_bytes,
+    verify_plan_binding,
 )
-
-
-def _normalize_allowed_hosts(allowed_hosts: frozenset[str]) -> frozenset[str]:
-    """Accept both `::1:3306` and bracketed `[::1]:3306` entries."""
-    normalized: set[str] = set()
-    for entry in allowed_hosts:
-        clean = entry.strip().lower()
-        if not clean:
-            continue
-        normalized.add(clean)
-        if clean.startswith("[") and "]:" in clean:
-            host, port = clean[1:].split("]:", 1)
-            normalized.add(f"{host}:{port}")
-    return frozenset(normalized)
 
 
 def _safe_uri_check(uri: str, allowed_hosts: frozenset[str], dialect: str) -> None:
@@ -47,7 +35,7 @@ def _safe_uri_check(uri: str, allowed_hosts: frozenset[str], dialect: str) -> No
     except ImportError:
         raise AdapterNotConfigured("Install aiomysql to enable MySQL/MariaDB connections.") from None
     try:
-        check_uri(uri, _normalize_allowed_hosts(allowed_hosts), dialect)
+        check_uri(uri, normalize_allowed_hosts(allowed_hosts), dialect)
     except ValueError as error:
         raise AdapterConfigError(str(error)) from None
 
@@ -59,7 +47,8 @@ class MySqlFamilyAdapter:
         if dialect not in {"mysql", "mariadb"}:
             raise AdapterConfigError(f"Unsupported MySQL-family dialect: {dialect}")
         self._dialect = dialect
-        self._allowed_hosts = _normalize_allowed_hosts(allowed_hosts)
+        self._allowed_hosts = normalize_allowed_hosts(allowed_hosts)
+        self._lease: CredentialLease | None = None
         self._conn_cm: Any = None
         self._conn: Any = None
 
@@ -78,7 +67,7 @@ class MySqlFamilyAdapter:
             supports_foreign_keys=True,
             supports_explain_plan=True,
             supports_cancellation=True,
-            supports_pooling=True,
+            supports_pooling=False,
             supports_tls_verify_full=True,
             supports_binary_equality=True,
             approved_functions=frozenset(FUNCTIONS),
@@ -102,6 +91,7 @@ class MySqlFamilyAdapter:
             raise AdapterUnavailable(
                 f"Could not open a verified read-only {self._dialect} session."
             ) from None
+        self._lease = lease
         self._conn_cm = cm
         self._conn = conn
 
@@ -125,15 +115,15 @@ class MySqlFamilyAdapter:
         finally:
             await self.close()
 
-    def _require_conn(self) -> Any:
-        if self._conn is None:
+    def _require_session(self) -> tuple[CredentialLease, Any]:
+        if self._lease is None or self._conn is None:
             raise AdapterConfigError(f"Connect the {self._dialect} adapter first.")
-        return self._conn
+        return self._lease, self._conn
 
     async def reflect_schema(self) -> dict[str, dict[str, str]]:
         from .. import mysql
 
-        conn = self._require_conn()
+        _, conn = self._require_session()
         try:
             return await mysql.reflect(conn)
         except mysql.ConfigurationError as error:
@@ -144,7 +134,7 @@ class MySqlFamilyAdapter:
     async def discover_foreign_keys(self) -> list[ForeignKeyEdge]:
         from .. import mysql
 
-        conn = self._require_conn()
+        _, conn = self._require_session()
         try:
             rows = await mysql.foreign_keys(conn)
             return [ForeignKeyEdge(r[0], r[1], r[2], r[3]) for r in rows]
@@ -154,9 +144,8 @@ class MySqlFamilyAdapter:
     async def validate_plan(self, plan: CompiledPlan) -> None:
         from .. import mysql
 
-        conn = self._require_conn()
-        if plan.dialect != "mysql":
-            raise AdapterPlanError("Compiled plan dialect does not match mysql adapter.")
+        lease, conn = self._require_session()
+        verify_plan_binding(plan, lease, expected_sql_dialect="mysql")
         try:
             await mysql.validate_plan(conn, plan.sql)
         except ValueError as error:
@@ -170,13 +159,24 @@ class MySqlFamilyAdapter:
     ) -> QueryResult:
         from .. import mysql
 
-        conn = self._require_conn()
-        if plan.dialect != "mysql":
-            raise AdapterPlanError("Compiled plan dialect does not match mysql adapter.")
+        limits.validate()
+        lease, conn = self._require_session()
+        verify_plan_binding(plan, lease, expected_sql_dialect="mysql")
         if cancel and cancel.is_cancelled():
             raise AdapterCancelled("Query cancelled before execution.")
 
         started = time.perf_counter()
+        cursor = None
+        unsubscribe = None
+        if cancel is not None:
+            def _on_cancel() -> None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+            unsubscribe = cancel.on_cancel(_on_cancel)
+
         try:
             async with asyncio.timeout(limits.statement_timeout_s + 1.0):
                 cursor = await conn.cursor(mysql.QuietStreamingCursor)
@@ -187,7 +187,6 @@ class MySqlFamilyAdapter:
                 truncated = False
                 while batch := await cursor.fetchmany(limits.batch_size):
                     if cancel and cancel.is_cancelled():
-                        await self.cancel_query()
                         raise AdapterCancelled("Query cancelled.")
                     for row in batch:
                         if len(rows) >= limits.max_rows:
@@ -212,28 +211,47 @@ class MySqlFamilyAdapter:
                     sql=plan.sql,
                 )
         except TimeoutError:
-            await self.cancel_query()
+            await self.close()
             raise AdapterTimeout(f"{self._dialect} query exceeded statement timeout.") from None
-        except (OSError, Exception) as error:
-            if isinstance(error, (AdapterCancelled, AdapterLimitExceeded, AdapterTimeout)):
-                raise
+        except (AdapterCancelled, AdapterLimitExceeded):
+            await self.close()
+            raise
+        except Exception:
+            await self.close()
+            if cancel and cancel.is_cancelled():
+                raise AdapterCancelled("Query cancelled.") from None
             raise AdapterUnavailable(f"{self._dialect} query execution failed.") from None
+        finally:
+            if unsubscribe is not None:
+                unsubscribe()
+            if cursor is not None:
+                try:
+                    await cursor.close()
+                except Exception:
+                    pass
 
     async def cancel_query(self, query_id: str | None = None) -> None:
         conn = self._conn
+        self._conn = None
         if conn is not None:
             try:
                 conn.close()
             except Exception:
                 pass
-            self._conn = None
 
     async def close(self) -> None:
         cm = self._conn_cm
+        conn = self._conn
         self._conn_cm = None
         self._conn = None
+        self._lease = None
         if cm is not None:
             try:
                 await cm.__aexit__(None, None, None)
+            except Exception:
+                pass
+        elif conn is not None:
+            try:
+                conn.close()
             except Exception:
                 pass

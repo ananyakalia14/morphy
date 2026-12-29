@@ -24,6 +24,7 @@ from .base import (
     ForeignKeyEdge,
     QueryResult,
     utf8_row_bytes,
+    verify_plan_binding,
 )
 
 SQLITE_APPROVED_FUNCTIONS = frozenset(FUNCTIONS | {"morphy_number"})
@@ -34,6 +35,7 @@ class SqliteCsvAdapter:
     """In-memory SQLite adapter preserving MORPHY csv-v1 TEXT/NULL semantics."""
 
     def __init__(self) -> None:
+        self._lease: CredentialLease | None = None
         self._schema: dict[str, dict[str, str]] | None = None
         self._rows: list[tuple[Any, ...]] | None = None
         self._closed = True
@@ -61,6 +63,7 @@ class SqliteCsvAdapter:
             schema, rows = await asyncio.to_thread(read_csv, lease.secret_uri_or_payload)
         except ValueError as error:
             raise AdapterConfigError(str(error)) from None
+        self._lease = lease
         self._schema = schema
         self._rows = rows
         self._closed = False
@@ -85,13 +88,15 @@ class SqliteCsvAdapter:
         finally:
             await self.close()
 
-    def _require_loaded(self) -> tuple[dict[str, dict[str, str]], list[tuple[Any, ...]]]:
-        if self._closed or self._schema is None or self._rows is None:
+    def _require_loaded(
+        self,
+    ) -> tuple[CredentialLease, dict[str, dict[str, str]], list[tuple[Any, ...]]]:
+        if self._closed or self._lease is None or self._schema is None or self._rows is None:
             raise AdapterConfigError("Connect the CSV adapter before accessing schema or data.")
-        return self._schema, self._rows
+        return self._lease, self._schema, self._rows
 
     async def reflect_schema(self) -> dict[str, dict[str, str]]:
-        schema, _ = self._require_loaded()
+        _, schema, _ = self._require_loaded()
         return {t: dict(cols) for t, cols in schema.items()}
 
     async def discover_foreign_keys(self) -> list[ForeignKeyEdge]:
@@ -137,9 +142,8 @@ class SqliteCsvAdapter:
         return conn
 
     async def validate_plan(self, plan: CompiledPlan) -> None:
-        schema, rows = self._require_loaded()
-        if plan.dialect != "sqlite":
-            raise AdapterPlanError("Compiled plan dialect does not match sqlite adapter.")
+        lease, schema, rows = self._require_loaded()
+        verify_plan_binding(plan, lease, expected_sql_dialect="sqlite")
 
         def _explain() -> None:
             conn = self._open_memory_db(schema, rows, populate_rows=False)
@@ -158,9 +162,9 @@ class SqliteCsvAdapter:
         limits: ExecutionLimits,
         cancel: CancellationToken | None = None,
     ) -> QueryResult:
-        schema, rows = self._require_loaded()
-        if plan.dialect != "sqlite":
-            raise AdapterPlanError("Compiled plan dialect does not match sqlite adapter.")
+        limits.validate()
+        lease, schema, rows = self._require_loaded()
+        verify_plan_binding(plan, lease, expected_sql_dialect="sqlite")
         if cancel and cancel.is_cancelled():
             raise AdapterCancelled("Query cancelled before execution.")
 
@@ -171,6 +175,7 @@ class SqliteCsvAdapter:
             self._active_conn = conn
             deadline = time.monotonic() + limits.statement_timeout_s
             reason: dict[str, str | None] = {"kind": None}
+            unsubscribe = None
 
             def _progress() -> int:
                 if cancel and cancel.is_cancelled():
@@ -183,7 +188,16 @@ class SqliteCsvAdapter:
 
             conn.set_progress_handler(_progress, 1000)
             if cancel is not None:
-                cancel.on_cancel(conn.interrupt)
+                def _on_cancel() -> None:
+                    reason["kind"] = "cancel"
+                    try:
+                        conn.interrupt()
+                    except sqlite3.ProgrammingError:
+                        pass
+
+                unsubscribe = cancel.on_cancel(_on_cancel)
+
+            cursor = None
             try:
                 cursor = conn.execute(plan.sql)
                 columns = [c[0] for c in (cursor.description or [])]
@@ -221,6 +235,13 @@ class SqliteCsvAdapter:
             except sqlite3.DatabaseError:
                 raise AdapterPlanError("SQLite rejected the read-only query.") from None
             finally:
+                if unsubscribe is not None:
+                    unsubscribe()
+                if cursor is not None:
+                    try:
+                        cursor.close()
+                    except sqlite3.Error:
+                        pass
                 self._active_conn = None
                 conn.close()
 
@@ -236,6 +257,7 @@ class SqliteCsvAdapter:
 
     async def close(self) -> None:
         await self.cancel_query()
+        self._lease = None
         self._schema = None
         self._rows = None
         self._closed = True
