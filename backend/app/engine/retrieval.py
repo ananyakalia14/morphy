@@ -11,7 +11,7 @@ import os
 import re
 import threading
 
-from . import vector_search
+from . import vector_search, reranker
 
 log = logging.getLogger("morphy")
 MODEL_ID = "sentence-transformers/all-MiniLM-L6-v2"
@@ -64,9 +64,7 @@ def lexical_scores(question, tables):
     }
 
 
-def select_context(question, tables, edges, semantic=()):
-    if len(tables) <= TABLE_LIMIT:
-        return {t: tables[t] for t in sorted(tables)}
+def rank_candidates(question, tables, semantic=()):
     scores = lexical_scores(question, tables)
     lexical = sorted((t for t in tables if scores[t]), key=lambda t: (-scores[t], t))
     semantic = list(dict.fromkeys(t for t in semantic if t in tables))[:vector_search.ANCHOR_LIMIT]
@@ -75,7 +73,17 @@ def select_context(question, tables, edges, semantic=()):
     for ranking, weight in ((lexical[:CANDIDATE_LIMIT], 1.25), (semantic, 1.0)):
         for rank, table in enumerate(ranking, 1):
             fusion[table] = fusion.get(table, 0) + weight / (10 + rank)
-    anchors = sorted(fusion, key=lambda t: (-fusion[t], t))[:ANCHOR_LIMIT]
+    return sorted(fusion, key=lambda t: (-fusion[t], t))[:CANDIDATE_LIMIT]
+
+
+def select_context(question, tables, edges, semantic=(), *, ranked=None):
+    if len(tables) <= TABLE_LIMIT:
+        return {t: tables[t] for t in sorted(tables)}
+    candidates = rank_candidates(question, tables, semantic)
+    # Accept only an exact permutation of first-stage permitted candidates.
+    if ranked is not None and len(ranked) == len(candidates) and set(ranked) == set(candidates):
+        candidates = ranked
+    anchors = candidates[:ANCHOR_LIMIT]
     if not anchors:
         return {}  # Large ambiguous schemas must not become unbounded prompts.
     graph = {t: set() for t in tables}
@@ -207,5 +215,10 @@ async def retrieve_context(question, reflected, policy, edges, *, database_id=No
     tables, joins = permitted_schema(reflected, policy, edges)
     scope = policy_scope(org_id, database_id, tables, joins, policy)
     semantic = await semantic_anchors(question, tables, database_id=database_id, scope=scope)
-    context = select_context(question, tables, joins, semantic)
+    ranked = None
+    if len(tables) > TABLE_LIMIT and reranker.active_revision() is not None:
+        candidates = rank_candidates(question, tables, semantic)
+        descriptions = {t: describe(t, tables[t]) for t in candidates}
+        ranked = await reranker.rerank(question, candidates, descriptions)
+    context = select_context(question, tables, joins, semantic, ranked=ranked)
     return context, [e for e in joins if e[0] in context and e[2] in context]
