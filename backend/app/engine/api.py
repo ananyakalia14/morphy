@@ -6,6 +6,8 @@ import httpx
 from cryptography.exceptions import InvalidTag
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.routing import APIRoute
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, SecretStr
 from sqlglot.errors import SqlglotError
 from .config import Settings, inference_enabled
@@ -28,6 +30,19 @@ class EngineRoute(APIRoute):
         async def guarded(request):
             try:
                 return await handler(request)
+            except RequestValidationError as error:
+                # Pydantic/FastAPI's default error response includes the raw
+                # submitted input (even when the field is a SecretStr).
+                # Live requests may contain credentials, SQL or question text.
+                # Keep the standard 422 detail array and actionable field
+                # metadata without returning input or exception context.
+                return JSONResponse(
+                    status_code=422,
+                    content={"detail": [
+                        {"type": item["type"], "loc": list(item["loc"]), "msg": item["msg"]}
+                        for item in error.errors()
+                    ]},
+                )
             except mysql.ConfigurationError as error:
                 raise HTTPException(422, str(error)) from error
             except (asyncpg.PostgresError, OSError, TimeoutError):
