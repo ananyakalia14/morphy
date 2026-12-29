@@ -138,7 +138,7 @@ def test_registry_capabilities_truthful_and_protocol_conformance():
         assert cap.supports_pooling is False
 
     # Unimplemented planned adapters must not advertise cancellation.
-    for dialect in ("duckdb", "snowflake", "bigquery", "clickhouse", "mongodb"):
+    for dialect in ("snowflake", "bigquery", "clickhouse", "mongodb"):
         assert caps[dialect].unavailable_reason is not None
         assert caps[dialect].supports_cancellation is False
 

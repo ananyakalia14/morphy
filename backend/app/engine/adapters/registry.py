@@ -3,24 +3,12 @@
 from __future__ import annotations
 
 from .base import AdapterCapabilities, AdapterConfigError, DatabaseAdapter
+from .duckdb import DuckDbAdapter
 from .mysql import MySqlFamilyAdapter
 from .postgres import PostgresAdapter
 from .sqlite_csv import SqliteCsvAdapter
 
 _PLANNED_CAPABILITIES: dict[str, AdapterCapabilities] = {
-    "duckdb": AdapterCapabilities(
-        dialect="duckdb",
-        sql_dialect="duckdb",
-        supports_remote_uri=False,
-        supports_file_import=False,
-        supports_foreign_keys=True,
-        supports_explain_plan=True,
-        supports_cancellation=False,
-        supports_pooling=False,
-        supports_tls_verify_full=False,
-        supports_binary_equality=False,
-        unavailable_reason="pending_pr22_backend_port",
-    ),
     "snowflake": AdapterCapabilities(
         dialect="snowflake",
         sql_dialect="snowflake",
@@ -77,10 +65,12 @@ _PLANNED_CAPABILITIES: dict[str, AdapterCapabilities] = {
 
 
 def get_adapter(
-    dialect: str, *, allowed_hosts: frozenset[str] = frozenset()
+    dialect: str, *, allowed_hosts: frozenset[str] = frozenset(), duckdb_root: str | None = None
 ) -> DatabaseAdapter:
     if dialect == "sqlite":
         return SqliteCsvAdapter()
+    if dialect == "duckdb":
+        return DuckDbAdapter(root_dir=duckdb_root)
     if dialect == "postgres":
         return PostgresAdapter(allowed_hosts)
     if dialect in {"mysql", "mariadb"}:
@@ -89,12 +79,13 @@ def get_adapter(
 
 
 def list_capabilities(
-    *, allowed_hosts: frozenset[str] = frozenset()
+    *, allowed_hosts: frozenset[str] = frozenset(), duckdb_root: str | None = None
 ) -> list[AdapterCapabilities]:
     implemented = [
         PostgresAdapter(allowed_hosts).get_capabilities(),
         MySqlFamilyAdapter("mysql", allowed_hosts).get_capabilities(),
         MySqlFamilyAdapter("mariadb", allowed_hosts).get_capabilities(),
         SqliteCsvAdapter().get_capabilities(),
+        DuckDbAdapter(root_dir=duckdb_root).get_capabilities(),
     ]
     return [*implemented, *_PLANNED_CAPABILITIES.values()]
