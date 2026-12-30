@@ -1,0 +1,67 @@
+# Paired MORPHY worker + durable retention runtime (non-serverless host only).
+# No public ports, no baked secrets, read-only root filesystem, private volume.
+# Usage:
+#   docker compose -f backend/docker-compose.worker.yml --env-file worker.env up -d --build
+# Do NOT deploy to production without explicit owner approval and green CI.
+name: morphy-worker
+
+x-worker-env: &worker-env
+  MORPHY_JOBS_ENABLED: "${MORPHY_JOBS_ENABLED:-1}"
+  MORPHY_RESULTS_ENABLED: "${MORPHY_RESULTS_ENABLED:-1}"
+  MORPHY_RESULT_ROOT: /var/lib/morphy/results
+  MORPHY_RESULT_KEY: "${MORPHY_RESULT_KEY:?Set base64 32-byte MORPHY_RESULT_KEY}"
+  MORPHY_RESULT_KEY_VERSION: "${MORPHY_RESULT_KEY_VERSION:-aesgcm-v1}"
+  MORPHY_SUPABASE_URL: "${MORPHY_SUPABASE_URL:?Set MORPHY_SUPABASE_URL}"
+  MORPHY_SUPABASE_PUBLIC_KEY: "${MORPHY_SUPABASE_PUBLIC_KEY:?Set MORPHY_SUPABASE_PUBLIC_KEY}"
+  MORPHY_CONTROL_DSN: "${MORPHY_CONTROL_DSN:?Set MORPHY_CONTROL_DSN}"
+  MORPHY_ENCRYPTION_KEY: "${MORPHY_ENCRYPTION_KEY:?Set base64 32-byte MORPHY_ENCRYPTION_KEY}"
+  MORPHY_TARGET_HOSTS: "${MORPHY_TARGET_HOSTS:?Set MORPHY_TARGET_HOSTS}"
+  MORPHY_LOG_LEVEL: "${MORPHY_LOG_LEVEL:-INFO}"
+
+services:
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    image: morphy-worker:local
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    environment: *worker-env
+    volumes:
+      - morphy-results:/var/lib/morphy/results
+    command: ["python", "-m", "app.engine.jobs", "--poll-interval", "1.0", "--heartbeat-interval", "10.0"]
+
+  retention:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    image: morphy-worker:local
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
+    environment:
+      <<: *worker-env
+      MORPHY_RETENTION_ENABLED: "${MORPHY_RETENTION_ENABLED:-1}"
+    volumes:
+      - morphy-results:/var/lib/morphy/results
+    command: ["python", "-m", "app.engine.retention"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, pathlib; r=pathlib.Path(os.environ['MORPHY_RESULT_ROOT']); assert r.is_dir()"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  morphy-results:
+    name: morphy-private-results
