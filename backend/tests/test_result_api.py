@@ -127,6 +127,7 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
     app.dependency_overrides[api.settings]=lambda:cfg
     app.dependency_overrides[api.identity]=lambda:current[0]
     params={"org_id":str(org)}
+    obj=None
     try:
         with TestClient(app) as client:
             r=client.post("/api/v2/jobs",headers={"Idempotency-Key":"result-fixture"},json={
@@ -186,6 +187,15 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
     finally:
         app.dependency_overrides.clear();app.dependency_overrides.update(previous)
         asyncio.run(execute("DELETE FROM public.organizations WHERE id=$1",org))
+        if obj:
+            async def remove_fixture_ticket():
+                conn=await asyncpg.connect(dsn)
+                try:
+                    if await conn.fetchval("SELECT to_regclass('morphy_private.result_cleanup_queue') IS NOT NULL"):
+                        await conn.execute("DELETE FROM morphy_private.result_cleanup_queue WHERE object_key=$1",obj)
+                finally: await conn.close()
+            asyncio.run(remove_fixture_ticket())
         asyncio.run(execute("DELETE FROM auth.users WHERE id=ANY($1::uuid[])",[actor,outsider]))
+
 
 
