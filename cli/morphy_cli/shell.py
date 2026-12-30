@@ -7,6 +7,7 @@ import re
 import sys
 from typing import Any, Optional
 from uuid import UUID
+import warnings
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.formatted_text import HTML
@@ -59,7 +60,7 @@ Available commands:
     /use-db <id|name|sample>   Switch target database (or switch back to sample)
 
   Database Administration:
-    /connect <postgres_uri>    Connect target PostgreSQL database (Admin only)
+    /connect                   Connect target PostgreSQL database via secure prompt (Admin only)
     /import <file.csv|parquet> Import UTF-8 CSV or Parquet up to 1 MB (Admin only)
 
   Team & Invitations:
@@ -79,9 +80,18 @@ Available commands:
     /run-query <name>          Run a saved query by name
     /delete-query <name>       Delete a saved query
     /json                      Show last query result as JSON
-    /export <file.csv>         Export last query result to a CSV file
+    /export <file.csv> [--raw] Export last query result to CSV (formula-safe by default)
+
+  Async Jobs (v2 opt-in):
+    /jobs                      List your async query jobs in the active organization
+    /job <id>                  Show status of an async job
+    /job-submit <SELECT ...>   Submit an approved SQL query as an async job
+    /job-cancel <id>           Cancel a queued or running async job
+    /job-result <id>           Display authorized JSON result for a succeeded job
+    /job-export <id> <file>    Download private csv/parquet export (.csv or .parquet)
 
   Session Control:
+    /doctor                    Check CLI, engine, Ollama, Docker, and system readiness
     /exit or /quit             Leave the session
 
 Tips:
@@ -130,6 +140,25 @@ class ShellContext:
         return HTML("<ansicyan>morphy</ansicyan> (<ansiyellow>sample</ansiyellow>) &gt; ")
 
 
+class SafeInMemoryHistory(InMemoryHistory):
+    """In-memory REPL history that refuses to store inline /connect arguments."""
+
+    @staticmethod
+    def _is_inline_connect(text: str) -> bool:
+        stripped = text.lstrip()
+        lowered = stripped.lower()
+        return (
+            lowered.startswith("/connect")
+            and len(lowered) > 8
+            and lowered[8].isspace()
+        )
+
+    def append_string(self, string: str) -> None:
+        if self._is_inline_connect(string):
+            return
+        super().append_string(string)
+
+
 def _execute_sql(ctx: ShellContext, sql: str) -> str:
     """Execute SQL via the engine client and cache result."""
     result = ctx.client.query(sql)
@@ -147,6 +176,11 @@ def _handle_command(ctx: ShellContext, line: str, session: Optional[PromptSessio
 
     if cmd == "/help":
         return _HELP_TEXT
+
+    if cmd == "/doctor":
+        from .doctor import collect_diagnostics, format_doctor_report
+
+        return format_doctor_report(collect_diagnostics(engine_url=ctx.client.base_url))
 
     # ── Status ──────────────────────────────────────────────────────────
     if cmd == "/status":
@@ -272,13 +306,28 @@ def _handle_command(ctx: ShellContext, line: str, session: Optional[PromptSessio
             return f"Error setting database: {err}"
 
     # ── Connections & CSV Import ─────────────────────────────────────────
-    if cmd.startswith("/connect"):
-        parts = cmd.split(maxsplit=1)
-        if len(parts) < 2:
-            return "Usage: /connect <postgres_uri>"
-        uri = parts[1].strip()
+    cmd_lower = cmd.lower()
+    if cmd_lower == "/connect" or (
+        cmd_lower.startswith("/connect") and len(cmd_lower) > 8 and cmd_lower[8].isspace()
+    ):
         if not ctx.active_db_id:
             return "Select a database first with /use-db <id> before configuring a connection."
+        parts = cmd.split(maxsplit=1)
+        if len(parts) >= 2 and parts[1].strip():
+            return (
+                "Inline `/connect <uri>` is disabled so database credentials are never stored in shell history. "
+                "Run `/connect` with no arguments to enter the URI via a hidden prompt."
+            )
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                uri = getpass.getpass("PostgreSQL URI (hidden): ").strip()
+        except getpass.GetPassWarning:
+            return "Cannot read database URI securely: terminal does not support hidden input."
+        except (KeyboardInterrupt, EOFError):
+            return "Cancelled."
+        if not uri:
+            return "Cancelled: no connection URI provided."
         try:
             res = ctx.client.connect_database(uri)
             return f"Connected successfully. Reflected {res.get('tables', 0)} tables."
@@ -647,17 +696,125 @@ def _handle_command(ctx: ShellContext, line: str, session: Optional[PromptSessio
             return "No previous query result to display."
         return format_json(ctx.last_result)
 
-    if cmd.startswith("/export"):
+    # ── Async Jobs (v2 opt-in, PR #47 / PR #49) ──────────────────────────
+    if cmd == "/jobs":
+        if not ctx.active_org_id:
+            return "Select an organization first with /use-org <id|name>."
+        try:
+            data = ctx.client.list_jobs(ctx.active_org_id)
+        except (EngineError, ValueError) as err:
+            return f"Jobs error: {getattr(err, 'detail', err)}"
+        jobs = data.get("jobs") or []
+        if not jobs:
+            return "No async jobs found in this organization."
+        lines = ["=== Async Jobs ==="]
+        for j in jobs:
+            err_note = f" ({j['error_code']})" if j.get("error_code") else ""
+            lines.append(
+                f"  {j['id']}  [{j['state']}{err_note}]  attempt={j.get('attempt', 0)}/{j.get('max_attempts', 3)}"
+            )
+        return "\n".join(lines)
+
+    if cmd == "/job" or cmd.startswith("/job "):
         parts = cmd.split(maxsplit=1)
         if len(parts) < 2:
-            return "Usage: /export <filename.csv>"
+            return "Usage: /job <job_id>"
+        if not ctx.active_org_id:
+            return "Select an organization first with /use-org <id|name>."
+        try:
+            j = ctx.client.get_job(parts[1].strip(), ctx.active_org_id)
+        except (EngineError, ValueError) as err:
+            return f"Job error: {getattr(err, 'detail', err)}"
+        return format_json(j)
+
+    if cmd == "/job-submit" or cmd.startswith("/job-submit "):
+        parts = cmd.split(maxsplit=1)
+        if len(parts) < 2:
+            return "Usage: /job-submit <SELECT ...>"
+        if not ctx.active_org_id or not ctx.active_db_id:
+            return "Select an organization and database first with /use-org and /use-db."
+        sql = parts[1].strip()
+        try:
+            job = ctx.client.submit_job(ctx.active_org_id, ctx.active_db_id, sql)
+        except (EngineError, ValueError) as err:
+            return f"Job submit error: {getattr(err, 'detail', err)}"
+        return f"Job submitted: {job['id']} [{job['state']}]"
+
+    if cmd == "/job-cancel" or cmd.startswith("/job-cancel "):
+        parts = cmd.split(maxsplit=1)
+        if len(parts) < 2:
+            return "Usage: /job-cancel <job_id>"
+        if not ctx.active_org_id:
+            return "Select an organization first with /use-org <id|name>."
+        try:
+            job = ctx.client.cancel_job(parts[1].strip(), ctx.active_org_id)
+        except (EngineError, ValueError) as err:
+            return f"Job cancel error: {getattr(err, 'detail', err)}"
+        return f"Job {job['id']} [{job['state']}]"
+
+    if cmd == "/job-result" or cmd.startswith("/job-result "):
+        parts = cmd.split(maxsplit=1)
+        if len(parts) < 2:
+            return "Usage: /job-result <job_id>"
+        if not ctx.active_org_id:
+            return "Select an organization first with /use-org <id|name>."
+        try:
+            res = ctx.client.get_job_results(parts[1].strip(), ctx.active_org_id)
+        except (EngineError, ValueError) as err:
+            return f"Job result error: {getattr(err, 'detail', err)}"
+        ctx.last_result = res
+        return format_table(
+            res["columns"], res["rows"], res["row_count"], res["elapsed_ms"]
+        )
+
+    if cmd == "/job-export" or cmd.startswith("/job-export "):
+        parts = cmd.split(maxsplit=2)
+        if len(parts) < 3:
+            return "Usage: /job-export <job_id> <filename.csv|filename.parquet>"
+        if not ctx.active_org_id:
+            return "Select an organization first with /use-org <id|name>."
+        job_id = parts[1].strip()
+        out_path = Path(parts[2].strip())
+        suffix = out_path.suffix.lower()
+        if suffix == ".csv":
+            fmt = "csv"
+        elif suffix == ".parquet":
+            fmt = "parquet"
+        else:
+            return "Export file must end with .csv or .parquet."
+        try:
+            handle = ctx.client.create_export(ctx.active_org_id, job_id, fmt)
+            blob = ctx.client.download_export(handle["id"], ctx.active_org_id)
+            out_path.write_bytes(blob)
+            return f"Saved {len(blob)} bytes ({fmt}) to {out_path}."
+        except (EngineError, ValueError, OSError) as err:
+            return f"Job export error: {getattr(err, 'detail', err)}"
+
+    if cmd == "/export" or cmd.startswith("/export "):
+        parts = cmd.split()
+        if len(parts) < 2:
+            return "Usage: /export <filename.csv> [--raw]"
+        raw = False
+        file_tokens = []
+        for token in parts[1:]:
+            if token == "--raw":
+                raw = True
+            else:
+                file_tokens.append(token)
+        if not file_tokens:
+            return "Usage: /export <filename.csv> [--raw]"
         if not ctx.last_result:
             return "No previous query result to export."
-        out_path = Path(parts[1].strip())
-        csv_content = format_csv(ctx.last_result["columns"], ctx.last_result["rows"])
+        out_path = Path(" ".join(file_tokens))
+        csv_content = format_csv(
+            ctx.last_result["columns"],
+            ctx.last_result["rows"],
+            formula_safe=not raw,
+        )
         try:
             out_path.write_text(csv_content, encoding="utf-8")
-            return f"Saved {ctx.last_result.get('row_count', 0)} rows to {out_path}."
+            mode_note = " (raw)" if raw else " (formula-safe)"
+            return f"Saved {ctx.last_result.get('row_count', 0)} rows{mode_note} to {out_path}."
         except Exception as err:
             return f"Failed to write CSV: {err}"
 
@@ -817,7 +974,7 @@ def run_repl(client: MorphyClient, auth_manager: Optional[AuthManager] = None):
     session: PromptSession = PromptSession(
         message=ctx.get_prompt,
         completer=SlashCompleter(is_live=client.is_live),
-        history=InMemoryHistory(),
+        history=SafeInMemoryHistory(),
         key_bindings=bindings,
         complete_while_typing=False,
     )
