@@ -146,7 +146,22 @@ def test_combined_http_worker_reauthorizer_adapter_storage_e2e(tmp_path, monkeyp
     async def cleanup(org):
         conn = await asyncpg.connect(dsn)
         try:
+            jids = [
+                r["id"]
+                for r in await conn.fetch(
+                    "SELECT id FROM morphy_private.query_jobs WHERE org_id=$1", org
+                )
+            ]
             await conn.execute("DELETE FROM public.organizations WHERE id=$1", org)
+            if jids:
+                await conn.execute(
+                    "DELETE FROM morphy_private.result_artifact_reservations WHERE job_id=ANY($1::uuid[])",
+                    jids,
+                )
+                await conn.execute(
+                    "DELETE FROM morphy_private.result_cleanup_queue WHERE job_id=ANY($1::uuid[])",
+                    jids,
+                )
             await conn.execute("DELETE FROM auth.users WHERE id=$1", actor)
         finally:
             await conn.close()

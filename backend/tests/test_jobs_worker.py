@@ -194,7 +194,22 @@ async def _enqueue(conn: asyncpg.Connection, org_id: UUID, db_id: UUID, actor_id
 
 
 async def _cleanup_org(conn: asyncpg.Connection, org_id: UUID, user_id: UUID) -> None:
+    jids = [
+        r["id"]
+        for r in await conn.fetch(
+            "SELECT id FROM morphy_private.query_jobs WHERE org_id = $1", org_id
+        )
+    ]
     await conn.execute("DELETE FROM public.organizations WHERE id = $1", org_id)
+    if jids:
+        await conn.execute(
+            "DELETE FROM morphy_private.result_artifact_reservations WHERE job_id = ANY($1::uuid[])",
+            jids,
+        )
+        await conn.execute(
+            "DELETE FROM morphy_private.result_cleanup_queue WHERE job_id = ANY($1::uuid[])",
+            jids,
+        )
     await conn.execute("DELETE FROM auth.users WHERE id = $1", user_id)
 
 

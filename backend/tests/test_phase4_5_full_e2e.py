@@ -196,10 +196,25 @@ def test_full_e2e_http_worker_reservation_export_retention(tmp_path, monkeypatch
     async def cleanup():
         conn = await asyncpg.connect(dsn)
         try:
-            if org is not None:
-                await conn.execute("DELETE FROM public.organizations WHERE id=$1", org)
-            if cascade_org is not None:
-                await conn.execute("DELETE FROM public.organizations WHERE id=$1", cascade_org)
+            jids: list[UUID] = []
+            for o in (org, cascade_org):
+                if o is not None:
+                    jids.extend(
+                        r["id"]
+                        for r in await conn.fetch(
+                            "SELECT id FROM morphy_private.query_jobs WHERE org_id=$1", o
+                        )
+                    )
+                    await conn.execute("DELETE FROM public.organizations WHERE id=$1", o)
+            if jids:
+                await conn.execute(
+                    "DELETE FROM morphy_private.result_artifact_reservations WHERE job_id=ANY($1::uuid[])",
+                    jids,
+                )
+                await conn.execute(
+                    "DELETE FROM morphy_private.result_cleanup_queue WHERE job_id=ANY($1::uuid[])",
+                    jids,
+                )
             if tracked_keys:
                 await conn.execute(
                     "DELETE FROM morphy_private.result_artifact_reservations WHERE object_key=ANY($1::text[])",
@@ -368,9 +383,10 @@ def test_full_e2e_http_worker_reservation_export_retention(tmp_path, monkeypatch
                         "SET reserved_at=clock_timestamp()-interval '10 days' WHERE object_key=$1",
                         act_key,
                     )
-                    # Even if accidentally queued, delete_one MUST defer it.
+                    # Even if accidentally queued at the head of the queue, delete_one MUST defer it.
                     await conn.execute(
-                        "INSERT INTO morphy_private.result_cleanup_queue(object_key,job_id) VALUES($1,$2)",
+                        "INSERT INTO morphy_private.result_cleanup_queue(object_key,job_id,next_attempt_at) "
+                        "VALUES($1,$2,clock_timestamp()-interval '100 years')",
                         act_key, c_act["id"],
                     )
                     assert await retention.delete_one(conn, store) == "deferred"
