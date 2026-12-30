@@ -101,7 +101,7 @@ jobs:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
           MORPHY_EMBEDDINGS: "off"
           MORPHY_TEST_REDIS_URL: redis://127.0.0.1:56380/0
-        run: python -m pytest tests/test_live_engine.py tests/test_account_lifecycle.py tests/test_audit_worker.py tests/test_jobs_api.py tests/test_result_api.py tests/test_retention.py tests/test_jobs_worker.py tests/test_worker_reauth_integration.py tests/test_phase4_5_full_e2e.py tests/test_duckdb_adapter.py -q
+        run: python -m pytest tests/test_live_engine.py tests/test_account_lifecycle.py tests/test_audit_worker.py tests/test_jobs_api.py tests/test_result_api.py tests/test_retention.py tests/test_jobs_worker.py tests/test_worker_reauth_integration.py tests/test_phase4_5_full_e2e.py tests/test_worker_daemon.py tests/test_duckdb_adapter.py -q
         working-directory: backend
       - name: Set up MySQL and MariaDB source fixtures
         run: |
