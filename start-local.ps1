@@ -9,10 +9,27 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Supabase failed. Check that Docker Desktop's Linux engine is running." }
   }
   New-Item -ItemType Directory -Path supabase/migrations -Force | Out-Null
-  Get-ChildItem -Path migrations -Filter '*.sql' | Sort-Object Name | ForEach-Object {
-    if ($_.Name -match '^([0-9]+)_(.+\.sql)$') {
-      $seq = $Matches[1].PadLeft(14, '0')
-      Copy-Item $_.FullName "supabase/migrations/${seq}_$($Matches[2])" -Force
+  # Preserve existing migration versions and filenames; never create a second
+  # file for an already mirrored version or overwrite changed migration history.
+  $legacyNames = @{ '00000000000001' = 'control_plane.sql' }
+  $seenVersions = @{}
+  Get-ChildItem -Path migrations -Filter '*.sql' -File | Sort-Object Name | ForEach-Object {
+    if ($_.Name -notmatch '^([0-9]{1,14})_(.+\.sql)$') {
+      throw "Invalid migration filename: $($_.Name)"
+    }
+    $seq = $Matches[1].PadLeft(14, '0')
+    $suffix = $Matches[2]
+    if ($seenVersions.ContainsKey($seq)) { throw "Duplicate source migration version: $seq" }
+    $seenVersions[$seq] = $true
+    if ($legacyNames.ContainsKey($seq)) { $suffix = $legacyNames[$seq] }
+    $existing = @(Get-ChildItem -Path supabase/migrations -Filter "${seq}_*.sql" -File)
+    if ($existing.Count -gt 1) { throw "Duplicate local migration version: $seq. Review existing files before continuing." }
+    if ($existing.Count -eq 1) {
+      if ((Get-FileHash -LiteralPath $_.FullName).Hash -ne (Get-FileHash -LiteralPath $existing[0].FullName).Hash) {
+        throw "Local migration version $seq differs from the repository; review migration history before continuing."
+      }
+    } else {
+      Copy-Item -LiteralPath $_.FullName -Destination "supabase/migrations/${seq}_$suffix"
     }
   }
   Invoke-LocalCli start -x studio,realtime,edge-runtime,logflare,vector,supavisor,imgproxy,postgres-meta | Out-Null
