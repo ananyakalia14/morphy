@@ -5,9 +5,13 @@ import asyncpg
 from fastapi import HTTPException
 
 
+def enabled():
+    return os.getenv("MORPHY_QUOTAS_ENABLED", "0") == "1"
+
+
 async def enforce(config, org_id, actor_id, operation):
     """Charge one authorized request; never fall back to a per-process limiter."""
-    if os.getenv("MORPHY_QUOTAS_ENABLED", "0") != "1":
+    if not enabled():
         return
     # Import here to avoid the api -> quota -> api dependency cycle.
     from .api import control

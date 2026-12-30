@@ -137,6 +137,8 @@ def test_live_atomic_quotas_and_isolation():
                 assert rest.count(0) == 18
                 assert await conn.fetchval("SELECT minute_count FROM morphy_private.api_quota_counters WHERE org_id=$1 AND operation='generate' AND actor_id IS NULL", orgs[0]) == 24
                 assert await attempt(actors[0], "query") == 0
+                for op in ("schema", "connection", "import"):
+                    assert await attempt(actors[0], op) == 0
                 assert await attempt(actors[0], org=orgs[1]) == 0
             finally:
                 await pool.close()
@@ -159,3 +161,67 @@ def test_live_atomic_quotas_and_isolation():
                 await conn.execute("DELETE FROM auth.users WHERE id=$1", actor)
             await conn.close()
     asyncio.run(check())
+
+
+def test_schema_quota_before_reflection(monkeypatch):
+    org, actor, db = uuid4(), uuid4(), uuid4()
+    monkeypatch.setattr(api, "authorized_target", AsyncMock(return_value=("fixture", {}, org, "csv-v1")))
+    reject = AsyncMock(side_effect=HTTPException(429, "quota"))
+    monkeypatch.setattr(quota, "enforce", reject)
+    reflect = AsyncMock()
+    monkeypatch.setattr(api, "run_in_threadpool", reflect)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(api.schema(db, actor, None))
+    assert exc.value.status_code == 429
+    reject.assert_awaited_once_with(None, org, actor, "schema")
+    reflect.assert_not_awaited()
+
+
+def test_import_admin_and_quota_before_body(monkeypatch):
+    org, actor, db = uuid4(), uuid4(), uuid4()
+    order = []
+    class Conn:
+        def transaction(self):
+            class Tx:
+                async def __aenter__(self): order.append("begin")
+                async def __aexit__(self, *_): order.append("end")
+            return Tx()
+        async def close(self): order.append("close")
+    control = AsyncMock(return_value=Conn())
+    monkeypatch.setattr(api, "control", control)
+    require = AsyncMock(side_effect=HTTPException(403, "admin"))
+    monkeypatch.setattr(api, "require_admin", require)
+    charge = AsyncMock()
+    monkeypatch.setattr(quota, "enforce", charge)
+    body = SimpleNamespace(stream=lambda: pytest.fail("body must not be consumed"))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(api.import_csv(db, body, actor, None))
+    assert exc.value.status_code == 403
+    charge.assert_not_awaited()
+    assert order == ["begin", "end", "close"]
+
+    require.side_effect = None
+    require.return_value = {"org_id": org}
+    order.clear()
+    async def rejected(*args):
+        assert args == (None, org, actor, "import")
+        assert order == ["begin", "end", "close"]
+        raise HTTPException(429, "quota")
+    monkeypatch.setattr(quota, "enforce", rejected)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(api.import_csv(db, body, actor, None))
+    assert exc.value.status_code == 429
+
+
+def test_connection_quota_before_remote_open(monkeypatch):
+    db, actor = uuid4(), uuid4()
+    monkeypatch.setenv("MORPHY_QUOTAS_ENABLED", "1")
+    reject = AsyncMock(side_effect=HTTPException(429, "quota"))
+    monkeypatch.setattr(api, "preauthorize_admin_request", reject)
+    control = AsyncMock()
+    monkeypatch.setattr(api, "control", control)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(api.connect(db, api.ConnectInput(uri="postgresql://fixture"), actor, None))
+    assert exc.value.status_code == 429
+    reject.assert_awaited_once_with(db, actor, None, api.REMOTE_DIALECTS, "connection")
+    control.assert_not_awaited()
