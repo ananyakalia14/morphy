@@ -11,7 +11,7 @@ from .reranker import active_revision
 
 def generation_key(database, question, model, schema, policy, edges, *, dialect="postgres", source_schema=None, org_id=None, embedding_revision=None):
     payload = [
-        "v6",
+        "v7",
         active_revision(),
         os.getenv("MORPHY_EMBEDDINGS", "auto"),
         str(org_id),

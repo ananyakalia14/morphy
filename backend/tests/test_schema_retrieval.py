@@ -190,3 +190,34 @@ def test_pinned_vector_cache_not_reused_across_scopes(monkeypatch):
         assert sum(isinstance(c.args[0], list) for c in encoder.encode.call_args_list) == 2
     finally:
         retrieval.schema_vectors.cache_clear()
+
+
+def test_explicit_table_survives_adverse_reranking():
+    schema = {"orders": {"id": "int", "amount": "numeric"},
+              **{f"orders_{i:02}": {"id": "int"} for i in range(30)}}
+    candidates = retrieval.rank_candidates("List order IDs with amount at most 25", schema)
+    context = retrieval.select_context("List order IDs with amount at most 25", schema, [],
+                                       ranked=list(reversed(candidates)))
+    assert "orders" in context
+    assert len(context) == retrieval.ANCHOR_LIMIT
+
+
+def test_semantic_noise_bounded_only_when_explicit_table_present():
+    schema = {"orders": {"id": "int", "amount": "numeric"},
+              **{f"misc_{i}": {"id": "int"} for i in range(20)}}
+    semantic = [f"misc_{i}" for i in range(8)]
+    focused = retrieval.select_context("List order IDs with amount at most 25", schema, [], semantic)
+    assert "orders" in focused and len(focused) == 3
+    vague = retrieval.select_context("unrelated concept", schema, [], semantic)
+    assert set(vague) == set(semantic[:vector_search.ANCHOR_LIMIT])
+
+
+def test_explicit_multitoken_table_references_and_permitted_join():
+    schema = {"order_items": {"id": "int"}, "products": {"id": "int"},
+              "bridge": {"id": "int"}, **{f"misc_{i}": {"id": "int"} for i in range(20)}}
+    assert retrieval.explicit_tables("show order items and products", schema) == ["order_items", "products"]
+    assert retrieval.explicit_tables("show items in order", schema) == []
+    edges = [("order_items", "id", "bridge", "id"), ("bridge", "id", "products", "id")]
+    ctx = retrieval.select_context("show order items and products", schema, edges)
+    assert set(ctx) == {"order_items", "bridge", "products"}
+

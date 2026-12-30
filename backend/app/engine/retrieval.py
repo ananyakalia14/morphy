@@ -56,6 +56,28 @@ def tokens(value):
     return result
 
 
+def explicit_tables(question, tables):
+    """Match complete table-name phrases, not arbitrary token overlap."""
+    def words(value):
+        value = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", value)
+        return re.findall(r"[^\W_]+", value.lower())
+
+    query = words(question)
+    matches = []
+    for table in tables:
+        name = words(table)
+        if not name or not tokens(table):
+            continue
+        # Reuse lexical singularization, but preserve token positions and stopwords.
+        normalized = [tokens(word) or {word} for word in name]
+        if any(all((tokens(word) or {word}) == expected
+                   for word, expected in zip(query[i:i + len(name)], normalized))
+               for i in range(len(query) - len(name) + 1)):
+            matches.append(table)
+    scores = lexical_scores(question, tables)
+    return sorted(matches, key=lambda t: (-len(words(t)), -scores[t], t))
+
+
 def lexical_scores(question, tables):
     query = tokens(question)
     return {
@@ -83,7 +105,22 @@ def select_context(question, tables, edges, semantic=(), *, ranked=None):
     # Accept only an exact permutation of first-stage permitted candidates.
     if ranked is not None and len(ranked) == len(candidates) and set(ranked) == set(candidates):
         candidates = ranked
-    anchors = candidates[:ANCHOR_LIMIT]
+    # Exact permitted table references survive model reordering and candidate truncation.
+    # Semantic-only candidates still help ambiguous queries; with explicit references,
+    # bound their noise without dropping lexically supported implicit joins.
+    explicit = explicit_tables(question, tables)
+    scores = lexical_scores(question, tables)
+    ordered = list(dict.fromkeys(explicit + list(candidates)))
+    anchors = []
+    semantic_only = 0
+    for table in ordered:
+        if explicit and not scores[table]:
+            if semantic_only >= 2:
+                continue
+            semantic_only += 1
+        anchors.append(table)
+        if len(anchors) >= ANCHOR_LIMIT:
+            break
     if not anchors:
         return {}  # Large ambiguous schemas must not become unbounded prompts.
     graph = {t: set() for t in tables}
