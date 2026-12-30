@@ -46,6 +46,13 @@ def audit_network(event, args):
         raise PermissionError("Offline benchmark rejects non-loopback name resolution")
 
 
+def benchmark_url():
+    value = os.getenv("MORPHY_BENCHMARK_OLLAMA_PORT", "11434")
+    if not value.isascii() or not value.isdecimal() or len(value) > 5 or not 1 <= int(value) <= 65535:
+        raise ValueError("Benchmark Ollama port must be a numeric TCP port")
+    return f"http://127.0.0.1:{int(value)}"
+
+
 def main():
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
                       HF_HUB_DISABLE_TELEMETRY="1", DO_NOT_TRACK="1",
@@ -55,8 +62,9 @@ def main():
     if sys.platform == "win32" and hasattr(asyncio, "WindowsSelectorEventLoopPolicy"):
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     sys.addaudithook(audit_network)
-    from .evaluate_guarded import main as evaluate
-    evaluate()
+    from . import evaluate_guarded
+    evaluate_guarded.URL = benchmark_url()
+    evaluate_guarded.main()
 
 
 if __name__ == "__main__":

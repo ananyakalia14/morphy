@@ -42,3 +42,17 @@ else:
 """
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert result.stdout.strip() == "blocked"
+
+
+@pytest.mark.parametrize("value", ["https://example.com", "0", "65536", "-1", "", "11435/other"])
+def test_alternate_port_rejects_non_numeric_or_out_of_bounds(monkeypatch, value):
+    from app.engine.evaluate_guarded_offline import benchmark_url
+    monkeypatch.setenv("MORPHY_BENCHMARK_OLLAMA_PORT", value)
+    with pytest.raises(ValueError):
+        benchmark_url()
+
+
+def test_alternate_port_remains_numeric_loopback(monkeypatch):
+    from app.engine.evaluate_guarded_offline import benchmark_url
+    monkeypatch.setenv("MORPHY_BENCHMARK_OLLAMA_PORT", "11435")
+    assert benchmark_url() == "http://127.0.0.1:11435"
