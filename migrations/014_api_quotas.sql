@@ -15,7 +15,7 @@ create table morphy_private.api_quota_counters (
 create index api_quota_actor_idx on morphy_private.api_quota_counters(actor_id)
   where actor_id is not null;
 alter table morphy_private.api_quota_counters enable row level security;
-revoke all on morphy_private.api_quota_counters from public, anon, authenticated, service_role;
+revoke all on morphy_private.api_quota_counters from public, anon, authenticated;
 
 -- Return 0 when charged, positive Retry-After seconds when denied, -1 for nonmember.
 -- Dedicated transaction-scoped advisory lock serializes only this org/operation.
@@ -89,5 +89,12 @@ begin
   return 0;
 end
 $$;
-revoke all on function morphy_private.consume_api_quota(uuid,uuid,text) from public, anon, authenticated, service_role;
+revoke all on function morphy_private.consume_api_quota(uuid,uuid,text) from public, anon, authenticated;
+do $$
+begin
+  if exists(select 1 from pg_catalog.pg_roles where rolname='service_role') then
+    execute 'revoke all on morphy_private.api_quota_counters from service_role';
+    execute 'revoke all on function morphy_private.consume_api_quota(uuid,uuid,text) from service_role';
+  end if;
+end $$;
 commit;

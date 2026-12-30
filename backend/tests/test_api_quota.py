@@ -114,6 +114,8 @@ def test_live_atomic_quotas_and_isolation():
                 for actor in actors[1:5]:
                     await conn.execute("INSERT INTO public.memberships(org_id,user_id,role_id) VALUES($1,$2,$3)", orgs[0], actor, role)
             for role_name in ("anon", "authenticated", "service_role"):
+                if not await conn.fetchval("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=$1)", role_name):
+                    continue
                 assert not await conn.fetchval("SELECT has_function_privilege($1::name,'morphy_private.consume_api_quota(uuid,uuid,text)','EXECUTE')", role_name)
                 assert not await conn.fetchval("SELECT has_table_privilege($1::name,'morphy_private.api_quota_counters','SELECT')", role_name)
             assert await conn.fetchval(consume, orgs[0], actors[5], "generate") == -1
