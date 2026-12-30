@@ -22,6 +22,8 @@ from .engine.nl2sql import draft
 from .engine.config import inference_enabled
 
 app.include_router(engine_router)
+from .engine.jobs_api import router as jobs_router
+app.include_router(jobs_router)
 log = logging.getLogger("morphy")
 SCHEMA = {
     "orders": {"id": "INT", "customer_id": "INT", "product": "TEXT",
