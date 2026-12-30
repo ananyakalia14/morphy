@@ -1,5 +1,8 @@
 """Opt-in synthetic benchmark of the local, permission-aware SQL pipeline."""
 import argparse
+import hashlib
+from importlib.metadata import PackageNotFoundError, version
+import sys
 import asyncio
 from collections import Counter
 import json
@@ -115,36 +118,109 @@ def checkpoint(path, report):
     temporary.replace(path)
 
 
-async def run(modes, per_category, output):
-    os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
-                      MORPHY_INFERENCE_ENABLED="1", MORPHY_REDIS_SEMANTIC="0")
+def report_identity(modes, selected, digest):
+    # Fingerprint the engine sources and model/retrieval dependencies; do not
+    # combine old checkpoint results with a modified pipeline or fixture.
+    files = ("evaluate_guarded.py", "evaluation_fixture.py", "evaluate.py",
+             "nl2sql.py", "retrieval.py", "reranker.py", "vector_search.py",
+             "model_provider.py", "draft_contract.py", "security.py", "csv_queries.py")
+    h = hashlib.sha256()
+    for name in files:
+        h.update(name.encode())
+        h.update(Path(__file__).with_name(name).read_bytes())
+    dependencies = {}
+    for name in ("sqlglot", "httpx", "sentence-transformers", "torch", "transformers"):
+        try:
+            dependencies[name] = version(name)
+        except PackageNotFoundError:
+            dependencies[name] = None
+    return {"fixture": VERSION, "model": MODEL, "model_digest": digest,
+            "embedding_revision": retrieval.model_revision(),
+            "reranker_revision": os.getenv("MORPHY_RERANKER_REVISION"),
+            "cases_per_mode": len(selected), "case_ids": [case.id for case in selected],
+            "requested_modes": list(modes), "pipeline_sha256": h.hexdigest(),
+            "python_version": list(sys.version_info[:3]), "dependencies": dependencies}
+
+
+def load_checkpoint(path, identity, selected, resume):
+    if not resume:
+        if path.exists():
+            raise ValueError("Output already exists; use --resume or a new output path")
+        return {**identity, "modes": {}}
+    report = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(report, dict) or any(report.get(k) != v for k, v in identity.items()):
+        raise ValueError("Checkpoint does not match this evaluation pipeline, model or question set")
+    completed = report.get("modes")
+    modes = identity["requested_modes"]
+    if not isinstance(completed, dict) or list(completed) != modes[:len(completed)]:
+        raise ValueError("Invalid checkpoint mode sequence")
+    for index, (mode, entry) in enumerate(completed.items()):
+        if not isinstance(entry, dict) or type(entry.get("complete")) is not bool:
+            raise ValueError("Invalid checkpoint mode")
+        records = entry.get("records")
+        if not isinstance(records, list) or len(records) > len(selected):
+            raise ValueError("Invalid checkpoint records")
+        if entry["complete"] and len(records) != len(selected):
+            raise ValueError("Checkpoint marked complete with missing cases")
+        if not entry["complete"] and index < len(completed)-1:
+            raise ValueError("Checkpoint contains modes after an incomplete mode")
+        for record, case in zip(records, selected):
+            if (not isinstance(record, dict) or record.get("id") != case.id
+                    or record.get("category") != case.category
+                    or record.get("status") not in {"correct", "mismatch", "unexpected_draft",
+                                                   "abstained", "policy_denied", "validation_error"}
+                    or type(record.get("elapsed_s")) not in (int, float)
+                    or not math.isfinite(record["elapsed_s"]) or record["elapsed_s"] < 0
+                    or type(record.get("semantic_anchors")) is not int or record["semantic_anchors"] < 0
+                    or type(record.get("rerank_applied")) is not bool):
+                raise ValueError("Invalid checkpoint case record")
+        entry["summary"] = summary(records)
+    return report
+
+
+async def installed_model_digest():
     async with httpx.AsyncClient(trust_env=False, timeout=10, follow_redirects=False) as client:
         response = await client.get(URL + "/api/tags")
         response.raise_for_status()
         digest = next((m["digest"] for m in response.json()["models"] if m["name"]==MODEL), None)
     if not digest:
         raise RuntimeError("Required local model not installed")
+    return digest
+
+
+async def run(modes, per_category, output, *, resume=False):
+    os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
+                      MORPHY_INFERENCE_ENABLED="1", MORPHY_REDIS_SEMANTIC="0")
+    digest = await installed_model_digest()
     selected = stratified(per_category)
-    report = {"fixture": VERSION, "model": MODEL, "model_digest": digest,
-              "embedding_revision": retrieval.model_revision(),
-              "reranker_revision": os.getenv("MORPHY_RERANKER_REVISION"),
-              "cases_per_mode": len(selected), "modes": {}}
+    identity = report_identity(modes, selected, digest)
+    report = load_checkpoint(output, identity, selected, resume)
+    checkpoint(output, report)
     config = SimpleNamespace(ollama_url=URL, ollama_model=MODEL)
     for mode in modes:
+        if mode in report["modes"] and report["modes"][mode]["complete"]:
+            continue
         configure(mode)
-        records = []
-        report["modes"][mode] = {"complete": False, "records": records, "summary": summary(records)}
+        entry = report["modes"].setdefault(mode, {"complete": False, "records": [], "summary": summary([])})
+        records = entry["records"]
         conn, schema, policy, edges = fixture()
         try:
-            for case in selected:
+            for case in selected[len(records):]:
                 record = await case_result(case, conn, schema, policy, edges, config)
+                if record["status"] == "model_unavailable":
+                    # Infrastructure interruption is not evidence of bad SQL.
+                    # Preserve the previous prefix and retry this case on resume.
+                    report["interruption"] = {"mode": mode, "id": case.id, "reason": "model_unavailable"}
+                    checkpoint(output, report)
+                    raise RuntimeError("Model unavailable; checkpoint retained. Restart Ollama and use --resume.")
+                report.pop("interruption", None)
                 records.append(record)
-                report["modes"][mode]["summary"] = summary(records)
+                entry["summary"] = summary(records)
                 checkpoint(output, report)
                 print(json.dumps({"mode": mode, **record}), flush=True)
         finally:
             conn.close()
-        report["modes"][mode]["complete"] = True
+        entry["complete"] = True
         checkpoint(output, report)
     return report
 
@@ -154,8 +230,9 @@ def main():
     parser.add_argument("--mode", choices=(*MODES, "all"), default="all")
     parser.add_argument("--per-category", type=int, choices=range(1,21))
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--resume", action="store_true", help="Continue a matching checkpoint")
     args = parser.parse_args()
-    asyncio.run(run(MODES if args.mode=="all" else [args.mode], args.per_category, args.output))
+    asyncio.run(run(MODES if args.mode=="all" else [args.mode], args.per_category, args.output, resume=args.resume))
 
 
 if __name__ == "__main__":

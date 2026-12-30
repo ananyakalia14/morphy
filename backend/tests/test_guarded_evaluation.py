@@ -78,3 +78,55 @@ async def _outcome_distinctions():
         conn.close()
 
 
+
+
+def test_resume_preserves_completed_prefix_and_pauses_on_outage(tmp_path, monkeypatch):
+    for key in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "MORPHY_INFERENCE_ENABLED", "MORPHY_REDIS_SEMANTIC"):
+        monkeypatch.setenv(key, "0")
+    monkeypatch.setattr(ev, "installed_model_digest", AsyncMock(return_value="fixture-digest"))
+    monkeypatch.setattr(ev, "configure", lambda mode: None)
+    path = tmp_path / "evaluation.json"
+    called = []
+    def record(case, status):
+        return {"id": case.id, "category": case.category, "status": status,
+                "semantic_anchors": 0, "rerank_applied": False, "elapsed_s": 0.1}
+    async def interrupted(case, *_):
+        called.append(case.id)
+        return record(case, "model_unavailable" if len(called) == 2 else "correct")
+    monkeypatch.setattr(ev, "case_result", interrupted)
+    with pytest.raises(RuntimeError, match="checkpoint retained"):
+        asyncio.run(ev.run(["lexical"], 1, path))
+    identity = ev.report_identity(["lexical"], stratified(1), "fixture-digest")
+    partial = ev.load_checkpoint(path, identity, stratified(1), True)
+    assert len(partial["modes"]["lexical"]["records"]) == 1
+    assert partial["interruption"]["id"] == called[1]
+    with pytest.raises(ValueError, match="already exists"):
+        ev.load_checkpoint(path, identity, stratified(1), False)
+    with pytest.raises(ValueError, match="does not match"):
+        ev.load_checkpoint(path, {**identity, "model_digest": "changed"}, stratified(1), True)
+
+    replayed = []
+    async def resumed(case, *_):
+        replayed.append(case.id)
+        return record(case, "abstained" if case.category == "restricted" else "correct")
+    monkeypatch.setattr(ev, "case_result", resumed)
+    final = asyncio.run(ev.run(["lexical"], 1, path, resume=True))
+    assert replayed == [case.id for case in stratified(1)[1:]]
+    assert final["modes"]["lexical"]["complete"]
+    assert "interruption" not in final
+    assert final["modes"]["lexical"]["summary"]["execution_accuracy"] == 1
+    replayed.clear()
+    asyncio.run(ev.run(["lexical"], 1, path, resume=True))
+    assert replayed == []
+
+
+def test_resume_rejects_out_of_order_case(tmp_path):
+    selected = stratified(1)
+    identity = ev.report_identity(["lexical"], selected, "fixture-digest")
+    path = tmp_path / "evaluation.json"
+    ev.checkpoint(path, {**identity, "modes": {"lexical": {"complete": False, "records": [
+        {"id": selected[1].id, "category": selected[1].category, "status": "correct",
+         "elapsed_s": 0.1, "semantic_anchors": 0, "rerank_applied": False}
+    ]}}})
+    with pytest.raises(ValueError, match="Invalid checkpoint case record"):
+        ev.load_checkpoint(path, identity, selected, True)

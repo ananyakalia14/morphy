@@ -68,3 +68,12 @@ from the native PostgreSQL execution semantics.
 | Hybrid + rerank | 9/12 (75.0%) | 3/3 | 3.984 s | 15.059 s |
 
 All 15 hybrid and rerank cases had non-empty semantic anchors; the reranker applied on all 15 rerank cases. Failures were SQL qualification/validation errors, not execution mismatches. All modes failed nested-03; hybrid and rerank also failed filter-02 and filter-03. The sample favors lexical; keep model stages optional pending a full matrix and prompt/context ablation. These three restricted questions concern hidden columns only, not the complete adversarial set. Full 100-question run per mode is still outstanding. Raw synthetic metadata: [guarded-sample.json](guarded-sample.json).
+
+## Resuming the 300-case run
+
+Use a new output filename on the first run. The evaluator checkpoints after each case, refuses to overwrite existing reports without `--resume`, and verifies the question sequence, pinned model digest, weights revisions, pipeline-source fingerprint, Python version and dependency versions before resuming. If Ollama becomes unavailable, the current case remains pending rather than filling the benchmark with infrastructure failures.
+
+    python -m app.engine.evaluate_guarded --mode all --output guarded-full-v2.json
+    python -m app.engine.evaluate_guarded --mode all --output guarded-full-v2.json --resume
+
+Resume with the identical configuration and source checkout. Older reports created before this checkpoint format cannot be resumed; retain them as evidence. Do not run simultaneous evaluators targeting the same output file.
