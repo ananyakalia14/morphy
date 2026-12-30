@@ -3,7 +3,7 @@
 import os
 import time
 from typing import Any, Callable, Optional, Union
-from uuid import UUID
+from uuid import UUID, uuid4
 from urllib.parse import urlsplit
 import httpx
 
@@ -105,9 +105,9 @@ class MorphyClient:
     def close(self) -> None:
         self._http.close()
 
-    def _build_headers(self) -> dict[str, str]:
+    def _build_headers(self, *, require_auth: bool = False) -> dict[str, str]:
         headers: dict[str, str] = {}
-        if self.database:
+        if self.database or require_auth:
             token = self._get_token()
             if not token:
                 raise SystemExit(
@@ -116,6 +116,19 @@ class MorphyClient:
             headers["Authorization"] = f"Bearer {token}"
         return headers
 
+    def _raise_for_response(self, response: httpx.Response) -> None:
+        try:
+            detail = response.json().get("detail", response.text)
+        except Exception:
+            detail = response.text
+        hint = _STATUS_HINTS.get(response.status_code, "")
+        message = str(detail)
+        if "suspended" in message.lower() or "suspension" in message.lower():
+            hint = ""
+        if hint and hint not in message:
+            message = f"{message}\n{hint}"
+        raise EngineError(response.status_code, message)
+
     def _request(
         self,
         method: str,
@@ -123,11 +136,13 @@ class MorphyClient:
         payload: Optional[Any] = None,
         content: Optional[bytes] = None,
         headers: Optional[dict[str, str]] = None,
+        params: Optional[dict[str, Any]] = None,
         retryable: bool = False,
         retry_connect_only: bool = False,
         timeout: Optional[float] = None,
+        require_auth: bool = False,
     ) -> Any:
-        req_headers = self._build_headers()
+        req_headers = self._build_headers(require_auth=require_auth)
         if headers:
             req_headers.update(headers)
 
@@ -141,14 +156,14 @@ class MorphyClient:
         for attempt in range(max_attempts):
             try:
                 if method == "GET":
-                    response = self._http.get(path, headers=req_headers, timeout=req_timeout)
+                    response = self._http.get(path, headers=req_headers, params=params, timeout=req_timeout)
                 elif method == "POST":
-                    response = self._http.post(path, json=payload, headers=req_headers, timeout=req_timeout)
+                    response = self._http.post(path, json=payload, headers=req_headers, params=params, timeout=req_timeout)
                 elif method == "PUT":
                     if content is not None:
-                        response = self._http.put(path, content=content, headers=req_headers, timeout=req_timeout)
+                        response = self._http.put(path, content=content, headers=req_headers, params=params, timeout=req_timeout)
                     else:
-                        response = self._http.put(path, json=payload, headers=req_headers, timeout=req_timeout)
+                        response = self._http.put(path, json=payload, headers=req_headers, params=params, timeout=req_timeout)
                 else:
                     raise ValueError(f"Unsupported method: {method}")
             except httpx.ConnectError as err:
@@ -179,18 +194,34 @@ class MorphyClient:
 
         assert response is not None
         if response.is_error:
-            try:
-                detail = response.json().get("detail", response.text)
-            except Exception:
-                detail = response.text
-            hint = _STATUS_HINTS.get(response.status_code, "")
-            message = str(detail)
-            if "suspended" in message.lower() or "suspension" in message.lower():
-                hint = ""
-            if hint and hint not in message:
-                message = f"{message}\n{hint}"
-            raise EngineError(response.status_code, message)
+            self._raise_for_response(response)
         return response.json()
+
+    def _request_bytes(
+        self,
+        path: str,
+        *,
+        params: Optional[dict[str, Any]] = None,
+        max_bytes: int = 10 * 1024 * 1024,
+        timeout: float = 75.0,
+    ) -> bytes:
+        req_headers = self._build_headers(require_auth=True)
+        try:
+            response = self._http.get(path, headers=req_headers, params=params, timeout=timeout)
+        except httpx.ConnectError as err:
+            raise EngineError(
+                503,
+                f"Cannot connect to engine at {self._safe_url_label(self.base_url)}. Service unavailable.",
+            ) from err
+        except httpx.TimeoutException as err:
+            raise EngineError(504, "Engine request timed out.") from err
+        except httpx.HTTPError as err:
+            raise EngineError(500, f"HTTP communication failed: {err}") from err
+        if response.is_error:
+            self._raise_for_response(response)
+        if len(response.content) > max_bytes:
+            raise EngineError(413, f"Downloaded export exceeds {max_bytes} bytes.")
+        return response.content
 
     def health(self) -> dict[str, Any]:
         return self._request("GET", "/api/health", retryable=True)
@@ -265,3 +296,132 @@ class MorphyClient:
             "POST",
             f"/api/engine/dashboards/{dashboard_id}/panels/{query_id}/render",
         )
+
+    # --- V2 Async Jobs & Private Result Exports (PR #47 / PR #49) ---
+
+    @staticmethod
+    def _validate_idempotency_key(key: str) -> str:
+        if (
+            not (8 <= len(key) <= 128)
+            or not key.isascii()
+            or not all(33 <= ord(ch) <= 126 for ch in key)
+        ):
+            raise ValueError(
+                "Idempotency-Key must be 8–128 printable non-space ASCII characters."
+            )
+        return key
+
+    def submit_job(
+        self,
+        org_id: Union[UUID, str],
+        database_id: Union[UUID, str],
+        sql: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        max_result_bytes: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """Submit an explicit read-only SQL query as a durable v2 async job."""
+        key = self._validate_idempotency_key(
+            idempotency_key or f"morphy-cli-{uuid4().hex}"
+        )
+        payload: dict[str, Any] = {
+            "org_id": str(UUID(str(org_id))),
+            "database_id": str(UUID(str(database_id))),
+            "sql": sql,
+        }
+        if max_result_bytes is not None:
+            payload["max_result_bytes"] = max_result_bytes
+        return self._request(
+            "POST",
+            "/api/v2/jobs",
+            payload=payload,
+            headers={"Idempotency-Key": key},
+            require_auth=True,
+        )
+
+    def list_jobs(
+        self, org_id: Union[UUID, str], *, limit: int = 50, offset: int = 0
+    ) -> dict[str, Any]:
+        """List actor-owned async jobs in the specified organization."""
+        return self._request(
+            "GET",
+            "/api/v2/jobs",
+            params={"org_id": str(UUID(str(org_id))), "limit": limit, "offset": offset},
+            retryable=True,
+            require_auth=True,
+        )
+
+    def get_job(self, job_id: Union[UUID, str], org_id: Union[UUID, str]) -> dict[str, Any]:
+        """Fetch current status for an actor-owned async job."""
+        return self._request(
+            "GET",
+            f"/api/v2/jobs/{UUID(str(job_id))}",
+            params={"org_id": str(UUID(str(org_id)))},
+            retryable=True,
+            require_auth=True,
+        )
+
+    def cancel_job(self, job_id: Union[UUID, str], org_id: Union[UUID, str]) -> dict[str, Any]:
+        """Request idempotent cancellation of an actor-owned async job."""
+        return self._request(
+            "POST",
+            f"/api/v2/jobs/{UUID(str(job_id))}/cancel",
+            params={"org_id": str(UUID(str(org_id)))},
+            require_auth=True,
+        )
+
+    def get_job_results(
+        self, job_id: Union[UUID, str], org_id: Union[UUID, str]
+    ) -> dict[str, Any]:
+        """Retrieve authorized JSON results for a succeeded async job."""
+        return self._request(
+            "GET",
+            f"/api/v2/jobs/{UUID(str(job_id))}/results",
+            params={"org_id": str(UUID(str(org_id)))},
+            require_auth=True,
+        )
+
+    def create_export(
+        self, org_id: Union[UUID, str], job_id: Union[UUID, str], fmt: str
+    ) -> dict[str, Any]:
+        """Create an on-demand private CSV or Parquet export handle."""
+        normalized = fmt.strip().lower()
+        if normalized not in {"csv", "parquet"}:
+            raise ValueError("Export format must be 'csv' or 'parquet'.")
+        return self._request(
+            "POST",
+            "/api/v2/exports",
+            payload={
+                "org_id": str(UUID(str(org_id))),
+                "job_id": str(UUID(str(job_id))),
+                "format": normalized,
+            },
+            require_auth=True,
+        )
+
+    def download_export(
+        self, export_id: Union[UUID, str], org_id: Union[UUID, str]
+    ) -> bytes:
+        """Download authenticated on-demand CSV or Parquet export bytes."""
+        return self._request_bytes(
+            f"/api/v2/exports/{UUID(str(export_id))}/download",
+            params={"org_id": str(UUID(str(org_id)))},
+        )
+
+    def poll_job(
+        self,
+        job_id: Union[UUID, str],
+        org_id: Union[UUID, str],
+        *,
+        interval_s: float = 1.0,
+        max_wait_s: float = 120.0,
+    ) -> dict[str, Any]:
+        """Poll an async job until it reaches a terminal state or max_wait_s elapses."""
+        deadline = time.monotonic() + max_wait_s
+        while True:
+            job = self.get_job(job_id, org_id)
+            if job.get("state") in {"SUCCEEDED", "FAILED", "CANCELLED"}:
+                return job
+            if time.monotonic() >= deadline:
+                return job
+            time.sleep(interval_s)

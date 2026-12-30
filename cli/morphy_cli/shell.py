@@ -82,6 +82,14 @@ Available commands:
     /json                      Show last query result as JSON
     /export <file.csv> [--raw] Export last query result to CSV (formula-safe by default)
 
+  Async Jobs (v2 opt-in):
+    /jobs                      List your async query jobs in the active organization
+    /job <id>                  Show status of an async job
+    /job-submit <SELECT ...>   Submit an approved SQL query as an async job
+    /job-cancel <id>           Cancel a queued or running async job
+    /job-result <id>           Display authorized JSON result for a succeeded job
+    /job-export <id> <file>    Download private csv/parquet export (.csv or .parquet)
+
   Session Control:
     /doctor                    Check CLI, engine, Ollama, Docker, and system readiness
     /exit or /quit             Leave the session
@@ -687,6 +695,100 @@ def _handle_command(ctx: ShellContext, line: str, session: Optional[PromptSessio
         if not ctx.last_result:
             return "No previous query result to display."
         return format_json(ctx.last_result)
+
+    # ── Async Jobs (v2 opt-in, PR #47 / PR #49) ──────────────────────────
+    if cmd == "/jobs":
+        if not ctx.active_org_id:
+            return "Select an organization first with /use-org <id|name>."
+        try:
+            data = ctx.client.list_jobs(ctx.active_org_id)
+        except (EngineError, ValueError) as err:
+            return f"Jobs error: {getattr(err, 'detail', err)}"
+        jobs = data.get("jobs") or []
+        if not jobs:
+            return "No async jobs found in this organization."
+        lines = ["=== Async Jobs ==="]
+        for j in jobs:
+            err_note = f" ({j['error_code']})" if j.get("error_code") else ""
+            lines.append(
+                f"  {j['id']}  [{j['state']}{err_note}]  attempt={j.get('attempt', 0)}/{j.get('max_attempts', 3)}"
+            )
+        return "\n".join(lines)
+
+    if cmd == "/job" or cmd.startswith("/job "):
+        parts = cmd.split(maxsplit=1)
+        if len(parts) < 2:
+            return "Usage: /job <job_id>"
+        if not ctx.active_org_id:
+            return "Select an organization first with /use-org <id|name>."
+        try:
+            j = ctx.client.get_job(parts[1].strip(), ctx.active_org_id)
+        except (EngineError, ValueError) as err:
+            return f"Job error: {getattr(err, 'detail', err)}"
+        return format_json(j)
+
+    if cmd == "/job-submit" or cmd.startswith("/job-submit "):
+        parts = cmd.split(maxsplit=1)
+        if len(parts) < 2:
+            return "Usage: /job-submit <SELECT ...>"
+        if not ctx.active_org_id or not ctx.active_db_id:
+            return "Select an organization and database first with /use-org and /use-db."
+        sql = parts[1].strip()
+        try:
+            job = ctx.client.submit_job(ctx.active_org_id, ctx.active_db_id, sql)
+        except (EngineError, ValueError) as err:
+            return f"Job submit error: {getattr(err, 'detail', err)}"
+        return f"Job submitted: {job['id']} [{job['state']}]"
+
+    if cmd == "/job-cancel" or cmd.startswith("/job-cancel "):
+        parts = cmd.split(maxsplit=1)
+        if len(parts) < 2:
+            return "Usage: /job-cancel <job_id>"
+        if not ctx.active_org_id:
+            return "Select an organization first with /use-org <id|name>."
+        try:
+            job = ctx.client.cancel_job(parts[1].strip(), ctx.active_org_id)
+        except (EngineError, ValueError) as err:
+            return f"Job cancel error: {getattr(err, 'detail', err)}"
+        return f"Job {job['id']} [{job['state']}]"
+
+    if cmd == "/job-result" or cmd.startswith("/job-result "):
+        parts = cmd.split(maxsplit=1)
+        if len(parts) < 2:
+            return "Usage: /job-result <job_id>"
+        if not ctx.active_org_id:
+            return "Select an organization first with /use-org <id|name>."
+        try:
+            res = ctx.client.get_job_results(parts[1].strip(), ctx.active_org_id)
+        except (EngineError, ValueError) as err:
+            return f"Job result error: {getattr(err, 'detail', err)}"
+        ctx.last_result = res
+        return format_table(
+            res["columns"], res["rows"], res["row_count"], res["elapsed_ms"]
+        )
+
+    if cmd == "/job-export" or cmd.startswith("/job-export "):
+        parts = cmd.split(maxsplit=2)
+        if len(parts) < 3:
+            return "Usage: /job-export <job_id> <filename.csv|filename.parquet>"
+        if not ctx.active_org_id:
+            return "Select an organization first with /use-org <id|name>."
+        job_id = parts[1].strip()
+        out_path = Path(parts[2].strip())
+        suffix = out_path.suffix.lower()
+        if suffix == ".csv":
+            fmt = "csv"
+        elif suffix == ".parquet":
+            fmt = "parquet"
+        else:
+            return "Export file must end with .csv or .parquet."
+        try:
+            handle = ctx.client.create_export(ctx.active_org_id, job_id, fmt)
+            blob = ctx.client.download_export(handle["id"], ctx.active_org_id)
+            out_path.write_bytes(blob)
+            return f"Saved {len(blob)} bytes ({fmt}) to {out_path}."
+        except (EngineError, ValueError, OSError) as err:
+            return f"Job export error: {getattr(err, 'detail', err)}"
 
     if cmd == "/export" or cmd.startswith("/export "):
         parts = cmd.split()
