@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlglot.errors import SqlglotError
 
-from . import api, job_auth
+from . import api, job_auth, quota
 
 router = APIRouter(prefix="/api/v2/jobs", tags=["Asynchronous jobs"],
                    route_class=api.EngineRoute)
@@ -50,6 +50,7 @@ async def submit(payload: SubmitJob, idempotency_key: str = Header(
     if not sql.strip() or len(sql.encode("utf-8")) > 32000:
         raise HTTPException(422, "Invalid SQL input.")
     source = await job_auth.load_source(config, actor, payload.database_id, payload.org_id)
+    await quota.enforce(config, payload.org_id, actor, "job_submit")
     key_hash = job_auth.keyed(config.encryption_key, b"idempotency",
                              [str(actor), str(payload.org_id), idempotency_key])
     request_hash = job_auth.keyed(config.encryption_key, b"request",

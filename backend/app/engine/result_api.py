@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlglot.errors import SqlglotError
 from starlette.concurrency import run_in_threadpool
 
-from . import api, job_auth, jobs_api, export_codec
+from . import api, job_auth, jobs_api, export_codec, quota
 
 router = APIRouter(prefix="/api/v2", tags=["Private results"], route_class=api.EngineRoute)
 HEADERS = {"Cache-Control":"private, no-store", "Pragma":"no-cache",
@@ -74,13 +74,14 @@ async def manifest(conn, actor, org_id, identifier, *, export=False):
     return dict(row)
 
 
-async def initial_manifest(config,actor,org_id,identifier,*,export=False):
+async def initial_manifest(config,actor,org_id,identifier,*,export=False,operation="result_read"):
     conn=await api.control(config)
     try:
         async with conn.transaction():
             row=await manifest(conn,actor,org_id,identifier,export=export)
     finally:
         await conn.close()
+    await quota.enforce(config, org_id, actor, "export" if export else operation)
     try:
         prepared=await job_auth.verify_job(config,SimpleNamespace(**row))
     except (HTTPException, ValueError, PermissionError, TypeError, KeyError, InvalidTag, SqlglotError):
@@ -159,7 +160,7 @@ class ExportRequest(BaseModel):
 async def create_export(body:ExportRequest,response:Response,_=Depends(enabled),
                         actor=Depends(api.identity),config=Depends(api.settings)):
     response.headers.update(HEADERS)
-    row,prepared=await initial_manifest(config,actor,body.org_id,body.job_id)
+    row,prepared=await initial_manifest(config,actor,body.org_id,body.job_id,operation="export")
     # Check artifact integrity before issuing a conversion handle. Do not persist
     # plaintext or promise conversion completion; download converts on demand.
     payload=await checked_bytes(row)

@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, SecretStr
 from sqlglot.errors import SqlglotError
 from .config import Settings, inference_enabled
-from . import mysql
+from . import mysql, quota
 from .security import check_uri, encrypt_uri, decrypt_uri, compile_query
 from .postgres import connection, reflect
 from .nl2sql import draft
@@ -365,6 +365,7 @@ async def render_panel(
 
 async def execute_sql(database_id, user, config, target_info, submitted_sql):
     uri, policy, org, kind = target_info
+    await quota.enforce(config, org, user, "query")
     started = time.perf_counter()
     try:
         if kind == "csv-v1":
@@ -430,9 +431,10 @@ async def generate(
     user=Depends(identity),
     config=Depends(settings),
 ):
-    uri, policy, _, kind = await authorized_target(database_id, user, config)
+    uri, policy, org, kind = await authorized_target(database_id, user, config)
     if kind != "csv-v1" and not inference_enabled():
         raise HTTPException(422, "Hosted model generation is disabled. Use the SQL editor for remote databases.")
+    await quota.enforce(config, org, user, "generate")
     if kind == "csv-v1":
         reflected, _ = await run_in_threadpool(read_csv, uri)
         edges = []
