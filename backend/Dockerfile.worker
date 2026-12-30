@@ -1,0 +1,31 @@
+# MORPHY durable background worker & retention image (non-root, no baked secrets/weights).
+FROM python:3.12-slim AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    MORPHY_INFERENCE_ENABLED=0 \
+    MORPHY_JOBS_ENABLED=0 \
+    MORPHY_RESULTS_ENABLED=0 \
+    MORPHY_RETENTION_ENABLED=0 \
+    MORPHY_RESULT_ROOT=/var/lib/morphy/results
+
+WORKDIR /app
+
+COPY requirements.txt requirements-parquet.txt requirements-duckdb.txt ./
+RUN pip install --no-cache-dir -r requirements-parquet.txt -r requirements-duckdb.txt
+
+COPY app ./app
+
+RUN groupadd --system --gid 10001 morphy \
+    && useradd --system --uid 10001 --gid morphy --no-create-home morphy \
+    && mkdir -p /var/lib/morphy/results \
+    && chmod 0700 /var/lib/morphy/results \
+    && chown -R morphy:morphy /app /var/lib/morphy
+
+USER morphy
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
+  CMD python -m app.engine.jobs --healthcheck || exit 1
+
+CMD ["python", "-m", "app.engine.jobs"]

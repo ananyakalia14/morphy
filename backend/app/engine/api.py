@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, SecretStr
 from sqlglot.errors import SqlglotError
 from .config import Settings, inference_enabled
-from . import mysql
+from . import mysql, quota
 from .security import check_uri, encrypt_uri, decrypt_uri, compile_query
 from .postgres import connection, reflect
 from .nl2sql import draft
@@ -227,6 +227,20 @@ async def require_admin(conn, database_id, user, dialects):
     return row
 
 
+async def preauthorize_admin_request(database_id, user, config, dialects, operation):
+    """Check admin before expensive work; release org lock before charging quota."""
+    conn = await control(config)
+    try:
+        async with conn.transaction():
+            row = await require_admin(conn, database_id, user, dialects)
+            org = row["org_id"]
+    finally:
+        await conn.close()
+    # Independent committed charge, even if the later request fails. Never hold the
+    # org row lock while opening the quota connection (FK lock/self-deadlock risk).
+    await quota.enforce(config, org, user, operation)
+
+
 @router.put("/databases/{database_id}/connection")
 async def connect(
     database_id: uuid.UUID,
@@ -234,6 +248,8 @@ async def connect(
     user=Depends(identity),
     config=Depends(settings),
 ):
+    if quota.enabled():
+        await preauthorize_admin_request(database_id, user, config, REMOTE_DIALECTS, "connection")
     conn = await control(config)
     try:
         async with conn.transaction():
@@ -276,7 +292,8 @@ async def connect(
 async def schema(
     database_id: uuid.UUID, user=Depends(identity), config=Depends(settings)
 ):
-    uri, policy, _, kind = await authorized_target(database_id, user, config)
+    uri, policy, org, kind = await authorized_target(database_id, user, config)
+    await quota.enforce(config, org, user, "schema")
     if kind == "csv-v1":
         reflected, _ = await run_in_threadpool(read_csv, uri)
     else:
@@ -365,6 +382,7 @@ async def render_panel(
 
 async def execute_sql(database_id, user, config, target_info, submitted_sql):
     uri, policy, org, kind = target_info
+    await quota.enforce(config, org, user, "query")
     started = time.perf_counter()
     try:
         if kind == "csv-v1":
@@ -430,9 +448,10 @@ async def generate(
     user=Depends(identity),
     config=Depends(settings),
 ):
-    uri, policy, _, kind = await authorized_target(database_id, user, config)
+    uri, policy, org, kind = await authorized_target(database_id, user, config)
     if kind != "csv-v1" and not inference_enabled():
         raise HTTPException(422, "Hosted model generation is disabled. Use the SQL editor for remote databases.")
+    await quota.enforce(config, org, user, "generate")
     if kind == "csv-v1":
         reflected, _ = await run_in_threadpool(read_csv, uri)
         edges = []
@@ -543,6 +562,9 @@ async def import_csv(
     user=Depends(identity),
     config=Depends(settings),
 ):
+    # Deny non-admin callers before consuming request bytes; recheck under the
+    # original write transaction after streaming. Failed attempts count if enabled.
+    await preauthorize_admin_request(database_id, user, config, ("sqlite",), "import")
     contents = bytearray()
     async for chunk in request.stream():
         if len(contents) + len(chunk) > 1_048_576:
