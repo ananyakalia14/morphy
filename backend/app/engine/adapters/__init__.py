@@ -31,6 +31,7 @@ from .base import (
     utf8_row_bytes,
     verify_plan_binding,
 )
+from .duckdb import DuckDbAdapter, resolve_snapshot_path
 from .mysql import MySqlFamilyAdapter
 from .postgres import PostgresAdapter
 from .registry import get_adapter, list_capabilities
@@ -57,6 +58,7 @@ __all__ = [
     "ConnectionTestResult",
     "CredentialLease",
     "DatabaseAdapter",
+    "DuckDbAdapter",
     "ExecutionLimits",
     "ForeignKeyEdge",
     "MySqlFamilyAdapter",
@@ -69,6 +71,7 @@ __all__ = [
     "list_capabilities",
     "make_plan_hash",
     "normalize_allowed_hosts",
+    "resolve_snapshot_path",
     "utf8_row_bytes",
     "verify_plan_binding",
 ]
