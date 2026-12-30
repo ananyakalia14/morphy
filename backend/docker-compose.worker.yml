@@ -19,6 +19,38 @@ x-worker-env: &worker-env
   MORPHY_LOG_LEVEL: "${MORPHY_LOG_LEVEL:-INFO}"
 
 services:
+  # Optional persistent HTTP API, using the same non-root image/volume as the
+  # workers. Expose via a separately reviewed TLS reverse proxy, never directly.
+  api:
+    profiles: ["api"]
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    image: morphy-worker:local
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    environment:
+      <<: *worker-env
+      MORPHY_INFERENCE_ENABLED: "0"
+      MORPHY_QUOTAS_ENABLED: "${MORPHY_QUOTAS_ENABLED:-0}"
+    ports:
+      - "127.0.0.1:${MORPHY_API_PORT:-8000}:8000"
+    volumes:
+      - morphy-results:/var/lib/morphy/results
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    healthcheck:
+      test: ["CMD-SHELL", "python -m app.engine.jobs --healthcheck && python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)\""]
+      interval: 30s
+      timeout: 15s
+      start_period: 15s
+      retries: 3
+
   worker:
     build:
       context: .

@@ -50,6 +50,16 @@ The container runs as UID/GID `10001` (`morphy`) with a read-only root filesyste
 
 All worker logs are single-line redacted JSON (`ts`, `level`, `logger`, `message`) stripping connection URIs, bearer tokens, JWTs, and secret key-value pairs.
 
+### Optional persistent API service
+
+The Vercel API disables asynchronous jobs regardless of environment flags. For approved staging/production infrastructure, the optional Compose profile adds a persistent FastAPI service using the **same worker image (UID/GID 10001)**, dependencies, and private result volume. It publishes only to loopback; configure a separate authenticated TLS reverse proxy and approved web/CLI endpoint configuration. Model inference and request quotas default off in this profile; only enable quotas after migrations 014–015 and capacity review.
+
+```bash
+docker compose -f backend/docker-compose.worker.yml --profile api --env-file worker.env up -d --build
+```
+
+Do not run this against an existing production control plane until its backup/restore exercise, migration dry-run, and owner go/no-go have completed. The worker and API must share the same private storage and key version. The profile provides packaging, not a hosted service or automatic deployment.
+
 ## Crash & Lease Recovery
 
 - Uncommitted uploads are reserved in `morphy_private.result_artifact_reservations` (`state='RESERVED'`) **before** `put_encrypted()` writes to storage.
@@ -60,9 +70,14 @@ All worker logs are single-line redacted JSON (`ts`, `level`, `logger`, `message
 
 ## Key Rotation
 
-1. Add the new 32-byte key version alongside the old key in the API/storage keyring while old artifacts expire (max retention is 24 hours).
-2. Switch `MORPHY_RESULT_KEY` / `MORPHY_RESULT_KEY_VERSION` on workers to the new version.
-3. After 24 hours and a successful `python -m app.engine.retention --once` sweep, retire the old key version.
+The storage primitive accepts a versioned keyring, but the current API and worker runtime configuration loads only one active key. Do **not** rotate a live result key while older artifacts are readable.
+
+1. Disable new job submissions at the API and allow active jobs to finish or cancel them through the authorized controls.
+2. Keep the old key and retention daemon available; let the maximum 24-hour result TTL and cleanup queue drain, confirming no old-key manifests or reserved artifacts remain.
+3. Stop API, worker and retention. Change `MORPHY_RESULT_KEY` and `MORPHY_RESULT_KEY_VERSION` together across all three services using the secret manager.
+4. Restart on the approved staging host and run a synthetic submit/result/export/cleanup smoke test before re-enabling production. Retain the old key securely until recovery is verified.
+
+Dual-key runtime configuration and no-downtime rotation are future work; never overwrite the engine credential encryption key for this rotation.
 
 ## Rollback
 
