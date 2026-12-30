@@ -31,6 +31,7 @@ from .base import (
     utf8_row_bytes,
     verify_plan_binding,
 )
+from .clickhouse import ClickHouseAdapter
 from .mysql import MySqlFamilyAdapter
 from .postgres import PostgresAdapter
 from .registry import get_adapter, list_capabilities
@@ -53,6 +54,7 @@ __all__ = [
     "AdapterTimeout",
     "AdapterUnavailable",
     "CancellationToken",
+    "ClickHouseAdapter",
     "CompiledPlan",
     "ConnectionTestResult",
     "CredentialLease",
