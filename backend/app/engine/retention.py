@@ -61,6 +61,16 @@ async def delete_one(conn,store):
             """)
             if not q:
                 return "idle"
+            # Never delete an artifact whose reservation is still actively RESERVED.
+            reservation=await conn.fetchrow("""
+                SELECT state FROM morphy_private.result_artifact_reservations
+                WHERE object_key=$1 FOR UPDATE NOWAIT
+            """,q["object_key"])
+            if reservation and reservation["state"]=="RESERVED":
+                await conn.execute("""UPDATE morphy_private.result_cleanup_queue
+                    SET next_attempt_at=clock_timestamp()+interval '1 minute'
+                    WHERE object_key=$1""",q["object_key"])
+                return "deferred"
             manifest=await conn.fetchrow("""
                 SELECT job_id,expires_at<=clock_timestamp() AS expired
                 FROM morphy_private.result_manifests WHERE object_key=$1 FOR UPDATE NOWAIT
@@ -89,6 +99,7 @@ async def delete_one(conn,store):
                     q["object_key"],q["job_id"])
             # Trigger on manifest delete may produce this same ticket: remove
             # it only after storage delete and manifest removal both succeeded.
+            await conn.execute("DELETE FROM morphy_private.result_artifact_reservations WHERE object_key=$1",q["object_key"])
             await conn.execute("DELETE FROM morphy_private.result_cleanup_queue WHERE object_key=$1",q["object_key"])
             return "deleted"
     except asyncpg.LockNotAvailableError:
@@ -115,6 +126,7 @@ async def purge_old_jobs(conn,limit=BATCH):
 async def sweep(conn,store,limit=BATCH):
     if type(limit) is not int or not 1<=limit<=100:
         raise ValueError("Retention batch must be 1..100")
+    await conn.fetchval("SELECT morphy_private.reclaim_stale_reservations($1)",limit)
     report=Sweep(queued=await enqueue_expired(conn,limit))
     for _ in range(limit):
         status=await delete_one(conn,store)

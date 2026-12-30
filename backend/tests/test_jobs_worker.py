@@ -1,7 +1,7 @@
 """Live PostgreSQL 17 integration and race tests for JobWorker (P4-02).
 
 Requires MORPHY_INTEGRATION_DSN pointing to a disposable PostgreSQL database
-with migrations 001-008 + 010 applied (skipped automatically when unset).
+with migrations 001-008 + 010 + 012 + 013 applied (skipped automatically when unset).
 Uses a local AES-256-GCM test store (or PR #43 LocalEncryptedStore if available).
 """
 
@@ -335,7 +335,7 @@ def test_worker_full_integration_suite(tmp_path):
                 def __init__(self, inner):
                     self._inner = inner
                 async def fetchval(self, query, *args):
-                    if "publish_query_result" in query:
+                    if "publish_reserved_result" in query:
                         # Commit on real PG, then simulate lost TCP response!
                         await self._inner.fetchval(query, *args)
                         raise ConnectionResetError("connection lost after commit")
@@ -352,10 +352,52 @@ def test_worker_full_integration_suite(tmp_path):
             assert out_unc.object_key is not None
             assert await store.exists(out_unc.object_key)
             assert out_unc.object_key not in store.deleted
+            assert await admin.fetchval(
+                "SELECT state FROM morphy_private.result_artifact_reservations WHERE object_key = $1",
+                out_unc.object_key,
+            ) == "PUBLISHED"
 
-            # 11) Retention cleanup deletes storage object before manifest row & cleans orphans.
-            orphan_key = allocate_object_key()
-            (tmp_path / orphan_key).write_bytes(b"orphan")
+            # 11) Reservation guards & durable retention delegation (PR #50 + migration 013).
+            # 11a) Unreserved publication is rejected.
+            unreserved_key = allocate_object_key()
+            fake_sha = "f" * 64
+            assert await admin.fetchval(
+                "SELECT morphy_private.publish_reserved_result("
+                "$1,$2,1,$3,$4,$4,10,38,'application/json','v1',clock_timestamp()+interval '1 hour')",
+                jid_unc, w1.worker_id, unreserved_key, fake_sha,
+            ) is False
+
+            # 11b) Active RESERVED artifact (even old) is NOT reclaimed by retention.
+            jid_act, _, _, _ = await _enqueue(admin, org_id, db_id, user_id)
+            act_claim = await admin.fetchrow("SELECT * FROM morphy_private.claim_query_job($1)", w1.worker_id)
+            act_key = allocate_object_key()
+            assert await admin.fetchval(
+                "SELECT morphy_private.reserve_result_artifact($1,$2,$3,$4)",
+                act_key, jid_act, w1.worker_id, act_claim["lease_epoch"],
+            ) is True
+            (tmp_path / act_key).write_bytes(b"active-upload")
+            await admin.execute(
+                "UPDATE morphy_private.result_artifact_reservations "
+                "SET reserved_at = clock_timestamp() - interval '10 days' WHERE object_key = $1",
+                act_key,
+            )
+
+            # 11c) Expired worker RESERVED artifact IS reclaimed & deleted by retention.
+            jid_stale_res, _, _, _ = await _enqueue(admin, org_id, db_id, user_id)
+            stale_res_claim = await admin.fetchrow("SELECT * FROM morphy_private.claim_query_job($1)", w2.worker_id)
+            stale_res_key = allocate_object_key()
+            assert await admin.fetchval(
+                "SELECT morphy_private.reserve_result_artifact($1,$2,$3,$4)",
+                stale_res_key, jid_stale_res, w2.worker_id, stale_res_claim["lease_epoch"],
+            ) is True
+            (tmp_path / stale_res_key).write_bytes(b"crashed-upload")
+            await admin.execute(
+                "UPDATE morphy_private.query_jobs "
+                "SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE id = $1",
+                jid_stale_res,
+            )
+
+            # 11d) Backdate committed manifest; delete failure MUST preserve manifest + ticket for retry.
             await admin.execute(
                 "UPDATE morphy_private.result_manifests "
                 "SET created_at = clock_timestamp() - interval '2 hours', "
@@ -363,24 +405,55 @@ def test_worker_full_integration_suite(tmp_path):
                 "WHERE job_id = $1",
                 dup_a,
             )
-            # If storage delete fails, manifest row MUST stay for safe retry,
-            # while unrelated orphans are still cleaned safely.
             store.fail_delete_for.add(manifest["object_key"])
-            sweep_fail = await w1.run_retention_sweep(min_orphan_age_seconds=0)
-            assert manifest["object_key"] in sweep_fail["manifest_delete_errors"]
-            assert orphan_key in sweep_fail["orphan_report"]["deleted_keys"]
+            sweep_fail = await w1.run_retention_once()
+            assert sweep_fail.queued >= 1 and sweep_fail.retry >= 1
+            assert await store.exists(act_key)
+            assert await admin.fetchval(
+                "SELECT state FROM morphy_private.result_artifact_reservations WHERE object_key = $1",
+                act_key,
+            ) == "RESERVED"
+            assert not await store.exists(stale_res_key)
+            assert await admin.fetchval(
+                "SELECT count(*) FROM morphy_private.result_artifact_reservations WHERE object_key = $1",
+                stale_res_key,
+            ) == 0
             assert await admin.fetchval(
                 "SELECT count(*) FROM morphy_private.result_manifests WHERE job_id = $1", dup_a
             ) == 1
-            store.fail_delete_for.clear()
+            assert await admin.fetchval(
+                "SELECT count(*) FROM morphy_private.result_cleanup_queue WHERE object_key = $1",
+                manifest["object_key"],
+            ) == 1
 
-            sweep = await w1.run_retention_sweep(min_orphan_age_seconds=0)
-            assert sweep["deleted_manifests"] >= 1
+            store.fail_delete_for.clear()
+            await admin.execute(
+                "UPDATE morphy_private.result_cleanup_queue "
+                "SET next_attempt_at = clock_timestamp() WHERE object_key = $1",
+                manifest["object_key"],
+            )
+            sweep = await w1.run_retention_once()
+            assert sweep.deleted >= 1
             assert not await store.exists(manifest["object_key"])
             assert await store.exists(out_unc.object_key)
+            assert await store.exists(act_key)
             assert await admin.fetchval(
                 "SELECT count(*) FROM morphy_private.result_manifests WHERE job_id = $1", dup_a
             ) == 0
+            assert await admin.fetchval(
+                "SELECT count(*) FROM morphy_private.result_artifact_reservations WHERE object_key = $1",
+                manifest["object_key"],
+            ) == 0
+            # Clean up synthetic active fixture file/row.
+            await admin.execute(
+                "DELETE FROM morphy_private.result_artifact_reservations WHERE object_key = $1",
+                act_key,
+            )
+            (tmp_path / act_key).unlink(missing_ok=True)
+            await admin.execute(
+                "DELETE FROM morphy_private.result_cleanup_queue WHERE object_key = ANY($1::text[])",
+                [manifest["object_key"], stale_res_key],
+            )
         finally:
             await _cleanup_org(admin, org_id, user_id)
             await admin.close()

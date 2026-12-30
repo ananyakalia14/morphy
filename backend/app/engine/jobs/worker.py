@@ -1,11 +1,13 @@
-"""Durable fenced query-job worker runtime (P4-02).
+"""Durable fenced query-job worker runtime (P4-02 + migration 013 reservations).
 
-Uses the SQL transition functions in migrations/010_query_jobs_result_manifests.sql:
-- enqueue_query_job, claim_query_job, heartbeat_query_job, cancel_query_job,
-  fail_query_job, publish_query_result, reclaim_query_jobs.
+Uses the SQL transition functions in migrations/010 and migrations/013:
+- claim_query_job, heartbeat_query_job, fail_query_job, reclaim_query_jobs
+- reserve_result_artifact, publish_reserved_result, release_reserved_artifact,
+  reclaim_stale_reservations.
 
-Keeps execution strictly fail-closed until ChatGPT's reauthorization service
-is wired in. Never executes raw model SQL or credentials from job rows.
+Delegates retention and cleanup strictly to app.engine.retention (PR #50).
+No process-local active-key tracking or age-only orphan deletion.
+Keeps execution strictly fail-closed until a trusted reauthorizer is wired.
 """
 
 from __future__ import annotations
@@ -13,7 +15,6 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
 import json
 import logging
 import threading
@@ -21,6 +22,7 @@ from typing import Any, Callable, Protocol
 from uuid import UUID, uuid4
 
 from ..results import allocate_object_key, build_result_aad
+from .. import retention
 
 log = logging.getLogger("morphy.worker")
 
@@ -116,13 +118,13 @@ class JobRecord:
 class AuthorizedExecution:
     """Returned only by the trusted server reauthorization service."""
 
-    adapter: Any          # DatabaseAdapter (PR #35)
-    lease: Any            # CredentialLease (PR #35)
-    plan: Any             # CompiledPlan (PR #35)
-    limits: Any           # ExecutionLimits (PR #35)
-    policy_version: str   # Full canonical SHA-256 hex digest
-    schema_version: str   # Full canonical SHA-256 hex digest
-    plan_hash: str        # Full canonical SHA-256 hex digest
+    adapter: Any
+    lease: Any
+    plan: Any
+    limits: Any
+    policy_version: str
+    schema_version: str
+    plan_hash: str
 
 
 class ReauthorizationError(Exception):
@@ -154,17 +156,6 @@ class StorageLike(Protocol):
     async def delete(self, object_key: str) -> None: ...
 
 
-class CleanupStorageLike(StorageLike, Protocol):
-    async def purge_expired_or_orphans(
-        self,
-        *,
-        committed_keys: frozenset[str],
-        active_keys: frozenset[str],
-        min_orphan_age_seconds: int = 300,
-        now: datetime | None = None,
-    ) -> Any: ...
-
-
 @dataclass(frozen=True)
 class ProcessOutcome:
     job_id: UUID | None
@@ -174,7 +165,6 @@ class ProcessOutcome:
 
 
 def _map_execution_error(error: BaseException) -> str:
-    """Map adapter/runtime exceptions to migration 010's allowed error_code enum."""
     code = getattr(error, "code", None)
     name = type(error).__name__
     if code == "QUERY_CANCELLED" or name == "AdapterCancelled":
@@ -183,7 +173,12 @@ def _map_execution_error(error: BaseException) -> str:
         return "LIMIT_EXCEEDED"
     if code == "SOURCE_UNAVAILABLE" or name == "AdapterUnavailable":
         return "ADAPTER_UNAVAILABLE"
-    if code in {"STORAGE_ERROR", "STORAGE_LIMIT_EXCEEDED", "STORAGE_INTEGRITY_FAILED", "STORAGE_OBJECT_EXISTS"}:
+    if code in {
+        "STORAGE_ERROR",
+        "STORAGE_LIMIT_EXCEEDED",
+        "STORAGE_INTEGRITY_FAILED",
+        "STORAGE_OBJECT_EXISTS",
+    }:
         return "STORAGE_ERROR"
     if isinstance(error, ReauthorizationError):
         return error.code
@@ -209,10 +204,7 @@ async def _connect_pg(dsn: str) -> Any:
 
 
 class JobWorker:
-    """Durable PostgreSQL-backed worker with separate heartbeat connection & fencing.
-
-    Each instance mints a fresh worker UUID and never reuses it across restarts.
-    """
+    """Durable PostgreSQL-backed worker with reservations, heartbeat & fencing."""
 
     def __init__(
         self,
@@ -232,7 +224,6 @@ class JobWorker:
             raise ValueError("result_ttl_seconds must be between 1 and 86400 seconds.")
         self.control_dsn = control_dsn
         self.storage = storage
-        # Fail-closed by default until ChatGPT's reauthorization service is wired in.
         self.reauthorizer = reauthorizer
         self.worker_id = worker_id or uuid4()
         self.heartbeat_interval_s = heartbeat_interval_s
@@ -240,23 +231,9 @@ class JobWorker:
         self.result_ttl_seconds = result_ttl_seconds
         self._connector = connector
         self._stop = asyncio.Event()
-        self._active_object_keys: set[str] = set()
-        self._active_lock = threading.Lock()
 
     def stop(self) -> None:
         self._stop.set()
-
-    def active_object_keys(self) -> frozenset[str]:
-        with self._active_lock:
-            return frozenset(self._active_object_keys)
-
-    def _register_active_key(self, key: str) -> None:
-        with self._active_lock:
-            self._active_object_keys.add(key)
-
-    def _unregister_active_key(self, key: str) -> None:
-        with self._active_lock:
-            self._active_object_keys.discard(key)
 
     async def _close_quietly(self, conn: Any) -> None:
         if conn is None:
@@ -272,7 +249,11 @@ class JobWorker:
     async def reclaim_expired(self) -> int:
         conn = await self._connector(self.control_dsn)
         try:
-            return int(await conn.fetchval("SELECT morphy_private.reclaim_query_jobs()") or 0)
+            reclaimed_jobs = int(
+                await conn.fetchval("SELECT morphy_private.reclaim_query_jobs()") or 0
+            )
+            await conn.fetchval("SELECT morphy_private.reclaim_stale_reservations(50)")
+            return reclaimed_jobs
         finally:
             await self._close_quietly(conn)
 
@@ -286,6 +267,49 @@ class JobWorker:
         finally:
             await self._close_quietly(conn)
 
+    async def _reserve_artifact(self, job: JobRecord, object_key: str) -> bool:
+        conn = await self._connector(self.control_dsn)
+        try:
+            return bool(
+                await conn.fetchval(
+                    "SELECT morphy_private.reserve_result_artifact($1, $2, $3, $4)",
+                    object_key,
+                    job.id,
+                    self.worker_id,
+                    job.lease_epoch,
+                )
+            )
+        finally:
+            await self._close_quietly(conn)
+
+    async def _release_and_delete(self, job: JobRecord, object_key: str) -> None:
+        """Persist CLEANUP_PENDING + queue ticket in Postgres, then best-effort unlink."""
+        conn = None
+        try:
+            conn = await self._connector(self.control_dsn)
+            await conn.fetchval(
+                "SELECT morphy_private.release_reserved_artifact($1, $2, $3, $4)",
+                object_key,
+                job.id,
+                self.worker_id,
+                job.lease_epoch,
+            )
+        except Exception as error:
+            log.warning(
+                "Failed to release reservation for job %s (%s); retention will reclaim on lease expiry",
+                job.id,
+                type(error).__name__,
+            )
+        finally:
+            await self._close_quietly(conn)
+        try:
+            await self.storage.delete(object_key)
+        except Exception as error:
+            log.warning(
+                "Best-effort delete failed for uncommitted artifact (%s); cleanup queue will retry",
+                type(error).__name__,
+            )
+
     async def _heartbeat_loop(
         self,
         job: JobRecord,
@@ -293,7 +317,6 @@ class JobWorker:
         stop_event: asyncio.Event,
         lease_lost: asyncio.Event,
     ) -> None:
-        """Maintain lease on a DEDICATED connection independent of adapter I/O."""
         hb_conn = None
         try:
             hb_conn = await self._connector(self.control_dsn)
@@ -322,7 +345,6 @@ class JobWorker:
                     cancel_token.cancel()
                     return
         except Exception:
-            # Cannot establish heartbeat connection -> fail closed immediately.
             log.warning("Heartbeat connection unavailable for job %s; failing closed", job.id)
             lease_lost.set()
             cancel_token.cancel()
@@ -358,35 +380,31 @@ class JobWorker:
     async def _reconcile_manifest(
         self, job_id: UUID, lease_epoch: int, object_key: str
     ) -> bool | None:
-        """Check whether an uncertain publish commit actually persisted the manifest.
-
-        Returns True (committed), False (confirmed absent), or None (DB unreachable).
-        """
+        """Verify whether an uncertain publish commit actually persisted manifest + PUBLISHED."""
         conn = None
         try:
             conn = await self._connector(self.control_dsn)
-            found = await conn.fetchval(
+            committed = await conn.fetchval(
                 """
                 SELECT EXISTS(
-                    SELECT 1 FROM morphy_private.result_manifests
-                    WHERE job_id = $1 AND lease_epoch = $2 AND object_key = $3
+                    SELECT 1 FROM morphy_private.result_manifests m
+                    JOIN morphy_private.result_artifact_reservations r
+                      ON r.object_key = m.object_key
+                    WHERE m.job_id = $1
+                      AND m.lease_epoch = $2
+                      AND m.object_key = $3
+                      AND r.state = 'PUBLISHED'
                 )
                 """,
                 job_id,
                 lease_epoch,
                 object_key,
             )
-            return bool(found)
+            return bool(committed)
         except Exception:
             return None
         finally:
             await self._close_quietly(conn)
-
-    async def _safe_delete_uncommitted(self, object_key: str) -> None:
-        try:
-            await self.storage.delete(object_key)
-        except Exception as error:
-            log.warning("Failed to delete uncommitted artifact %s: %s", object_key, type(error).__name__)
 
     def _validate_authorized_fingerprints(
         self, job: JobRecord, auth_exec: AuthorizedExecution
@@ -403,7 +421,6 @@ class JobWorker:
         if job is None:
             return ProcessOutcome(job_id=None, status="idle")
 
-        # Fail closed if no trusted reauthorization service is wired.
         if self.reauthorizer is None:
             status = await self._fail_fenced(job, "POLICY_DENIED")
             return ProcessOutcome(job_id=job.id, status=status, error_code="POLICY_DENIED")
@@ -416,7 +433,7 @@ class JobWorker:
         )
         adapter = None
         object_key: str | None = None
-        artifact_written = False
+        reserved = False
         publish_confirmed = False
 
         try:
@@ -443,7 +460,7 @@ class JobWorker:
                 status = await self._fail_fenced(job, "LIMIT_EXCEEDED")
                 return ProcessOutcome(job_id=job.id, status=status, error_code="LIMIT_EXCEEDED")
 
-            # Reauthorize again immediately before publication.
+            # Reauthorize again immediately before reserving/uploading.
             pub_check = await self.reauthorizer.authorize(job)
             try:
                 self._validate_authorized_fingerprints(job, pub_check)
@@ -456,9 +473,12 @@ class JobWorker:
                 status = await self._fail_fenced(job, "CANCELLED")
                 return ProcessOutcome(job_id=job.id, status=status, error_code="CANCELLED")
 
-            # Preallocate canonical key and bind AAD BEFORE encryption.
+            # DURABLE RESERVATION BEFORE ANY STORAGE WRITE.
             object_key = allocate_object_key()
-            self._register_active_key(object_key)
+            reserved = await self._reserve_artifact(job, object_key)
+            if not reserved:
+                return ProcessOutcome(job_id=job.id, status="fenced_out")
+
             aad = build_result_aad(job.org_id, job.id, object_key, job.lease_epoch)
             artifact = await self.storage.put_encrypted(
                 plaintext,
@@ -468,16 +488,12 @@ class JobWorker:
                 max_bytes=max_bytes,
                 aad=aad,
             )
-            artifact_written = True
 
             if lease_lost.is_set() or cancel_token.is_cancelled():
-                await self._safe_delete_uncommitted(object_key)
+                await self._release_and_delete(job, object_key)
                 status = await self._fail_fenced(job, "CANCELLED")
                 return ProcessOutcome(job_id=job.id, status=status, error_code="CANCELLED")
 
-            # Keep heartbeat running until publication transaction commits.
-            # If the reauthorizer supports in-transaction locking, serialize
-            # policy/credential checks with publish_query_result under the org lock.
             pub_conn = None
             verify_tx = getattr(self.reauthorizer, "verify_in_transaction", None)
             try:
@@ -487,7 +503,7 @@ class JobWorker:
                         await verify_tx(pub_conn, job)
                         published = await pub_conn.fetchval(
                             """
-                            SELECT morphy_private.publish_query_result(
+                            SELECT morphy_private.publish_reserved_result(
                                 $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
                             )
                             """,
@@ -506,7 +522,7 @@ class JobWorker:
                 else:
                     published = await pub_conn.fetchval(
                         """
-                        SELECT morphy_private.publish_query_result(
+                        SELECT morphy_private.publish_reserved_result(
                             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
                         )
                         """,
@@ -523,13 +539,13 @@ class JobWorker:
                         artifact.expires_at,
                     )
             except ReauthorizationError as error:
-                await self._safe_delete_uncommitted(artifact.object_key)
+                await self._release_and_delete(job, artifact.object_key)
                 status = await self._fail_fenced(job, error.code)
                 return ProcessOutcome(
                     job_id=job.id, status=status, error_code=error.code
                 )
             except Exception:
-                # Uncertain commit outcome: reconcile manifest BEFORE deleting artifact!
+                # Uncertain commit outcome: reconcile manifest + reservation BEFORE deleting!
                 reconciled = await self._reconcile_manifest(
                     job.id, job.lease_epoch, artifact.object_key
                 )
@@ -539,24 +555,26 @@ class JobWorker:
                         job_id=job.id, status="succeeded", object_key=artifact.object_key
                     )
                 if reconciled is False:
-                    await self._safe_delete_uncommitted(artifact.object_key)
+                    await self._release_and_delete(job, artifact.object_key)
                     status = await self._fail_fenced(job, "ADAPTER_UNAVAILABLE")
                     return ProcessOutcome(
                         job_id=job.id, status=status, error_code="ADAPTER_UNAVAILABLE"
                     )
                 # Still uncertain (DB completely unreachable): NEVER delete the artifact.
                 log.warning(
-                    "Uncertain publish outcome for job %s object %s; retaining for reconciler",
+                    "Uncertain publish outcome for job %s; retaining reserved artifact",
                     job.id,
-                    artifact.object_key,
                 )
-                return ProcessOutcome(job_id=job.id, status="fenced_out", object_key=artifact.object_key)
+                return ProcessOutcome(
+                    job_id=job.id, status="fenced_out", object_key=artifact.object_key
+                )
             finally:
                 await self._close_quietly(pub_conn)
 
             if not published:
-                # Confirmed stale/cancelled publication -> safe to delete this attempt's key.
-                await self._safe_delete_uncommitted(artifact.object_key)
+                # publish_reserved_result already marked CLEANUP_PENDING + queued ticket.
+                with suppress(Exception):
+                    await self.storage.delete(artifact.object_key)
                 return ProcessOutcome(job_id=job.id, status="fenced_out")
 
             publish_confirmed = True
@@ -565,8 +583,8 @@ class JobWorker:
             )
 
         except Exception as error:
-            if artifact_written and object_key and not publish_confirmed:
-                await self._safe_delete_uncommitted(object_key)
+            if reserved and object_key and not publish_confirmed:
+                await self._release_and_delete(job, object_key)
             code = "CANCELLED" if lease_lost.is_set() else _map_execution_error(error)
             if code == "ADAPTER_ERROR" and type(error).__module__.startswith("app.engine.results"):
                 code = "STORAGE_ERROR"
@@ -579,52 +597,14 @@ class JobWorker:
             if adapter is not None:
                 with suppress(Exception):
                     await adapter.close()
-            if object_key is not None:
-                self._unregister_active_key(object_key)
 
-    async def run_retention_sweep(self, *, min_orphan_age_seconds: int = 300) -> dict[str, Any]:
-        """Delete expired manifests' objects before removing rows, then clean orphans."""
+    async def run_retention_once(self) -> retention.Sweep:
+        """Delegate retention and cleanup exclusively to PR #50's durable retention service."""
         conn = await self._connector(self.control_dsn)
-        deleted_manifests = 0
-        delete_errors: dict[str, str] = {}
         try:
-            now = datetime.now(timezone.utc)
-            expired_rows = await conn.fetch(
-                "SELECT job_id, object_key FROM morphy_private.result_manifests WHERE expires_at <= $1",
-                now,
-            )
-            for row in expired_rows:
-                key = row["object_key"]
-                try:
-                    await self.storage.delete(key)
-                    await conn.execute(
-                        "DELETE FROM morphy_private.result_manifests WHERE job_id = $1 AND object_key = $2",
-                        row["job_id"],
-                        key,
-                    )
-                    deleted_manifests += 1
-                except Exception as error:
-                    delete_errors[key] = type(error).__name__
-
-            committed_rows = await conn.fetch(
-                "SELECT object_key FROM morphy_private.result_manifests"
-            )
-            committed_keys = frozenset(r["object_key"] for r in committed_rows)
+            return await retention.sweep(conn, self.storage)
         finally:
             await self._close_quietly(conn)
-
-        orphan_report = None
-        if hasattr(self.storage, "purge_expired_or_orphans"):
-            orphan_report = await self.storage.purge_expired_or_orphans(
-                committed_keys=committed_keys,
-                active_keys=self.active_object_keys(),
-                min_orphan_age_seconds=min_orphan_age_seconds,
-            )
-        return {
-            "deleted_manifests": deleted_manifests,
-            "manifest_delete_errors": delete_errors,
-            "orphan_report": orphan_report,
-        }
 
     async def run_forever(self) -> None:
         while not self._stop.is_set():
