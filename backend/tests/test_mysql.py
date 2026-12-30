@@ -105,6 +105,9 @@ def test_mysql_family_api_round_trip(monkeypatch):
             await conn.close()
 
     org, database = asyncio.run(setup())
+    monkeypatch.setenv("MORPHY_INFERENCE_ENABLED", "1")
+    monkeypatch.setenv("MORPHY_OLLAMA_URL", "http://127.0.0.1:11434")
+    monkeypatch.setenv("MORPHY_OLLAMA_MODEL", "fixture-model")
     monkeypatch.setenv("MORPHY_SUPABASE_URL", "http://127.0.0.1:55421")
     monkeypatch.setenv("MORPHY_SUPABASE_PUBLIC_KEY", "test-public")
     monkeypatch.setenv("MORPHY_CONTROL_DSN", dsn)
@@ -119,7 +122,7 @@ def test_mysql_family_api_round_trip(monkeypatch):
     model.post.return_value = Mock(json=lambda: {"message": {"content": json.dumps({"sql": candidate})}})
     context = AsyncMock()
     context.__aenter__.return_value = model
-    monkeypatch.setattr("app.engine.nl2sql.httpx.AsyncClient", Mock(return_value=context))
+    monkeypatch.setattr("app.engine.model_provider.httpx.AsyncClient", Mock(return_value=context))
     path = f"/api/engine/databases/{database}"
     try:
         with TestClient(app) as client:
@@ -132,6 +135,8 @@ def test_mysql_family_api_round_trip(monkeypatch):
             }
             draft = client.post(path + "/generate", json={"question": "Total amount"})
             assert draft.status_code == 200, draft.text
+            assert draft.json()["provider"] == "fixture-model"
+            model.post.assert_awaited_once()
             result = client.post(path + "/query", json={"sql": draft.json()["sql"]})
             assert result.status_code == 200, result.text
             assert result.json()["rows"] == [[20.0]]

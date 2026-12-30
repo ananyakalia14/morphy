@@ -225,3 +225,38 @@ def test_connection_quota_before_remote_open(monkeypatch):
     assert exc.value.status_code == 429
     reject.assert_awaited_once_with(db, actor, None, api.REMOTE_DIALECTS, "connection")
     control.assert_not_awaited()
+
+
+def test_generation_quota_and_model_scope_use_same_authorized_org(monkeypatch):
+    """The integration must not drop tenant scope while adding quota charging."""
+    actor, db, first_org, second_org = (uuid4() for _ in range(4))
+    config = SimpleNamespace(ollama_model="fixture")
+    schema = {"records": {"amount": "text"}}
+    policy = {"mode": "QUERY_ONLY", "table_columns": {"records": ["amount"]}, "row_rules": []}
+    monkeypatch.setattr(api, "authorized_target", AsyncMock(side_effect=[
+        ("fixture", policy, first_org, "csv-v1"),
+        ("fixture", policy, second_org, "csv-v1"),
+    ]))
+    events = []
+    async def charge(_config, org, user, operation):
+        events.append(("quota", org))
+        assert _config is config and user == actor and operation == "generate"
+    async def generate_draft(*args, **kwargs):
+        events.append(("draft", kwargs["org_id"]))
+        assert kwargs["database_id"] == db
+        return {"sql": 'SELECT amount FROM records'}
+    monkeypatch.setattr(quota, "enforce", charge)
+    monkeypatch.setattr(api, "run_in_threadpool", AsyncMock(return_value=(schema, [])))
+    monkeypatch.setattr(api, "analytics_sql", lambda *args, **kwargs: None)
+    monkeypatch.setattr(api, "inference_enabled", lambda: True)
+    monkeypatch.setattr(api, "model_revision", lambda: "fixture-revision")
+    monkeypatch.setattr(api, "read_draft", AsyncMock(return_value=None))
+    monkeypatch.setattr(api, "store_draft", AsyncMock())
+    monkeypatch.setattr(api, "draft", generate_draft)
+    for _ in range(2):
+        result = asyncio.run(api.generate(db, api.QuestionInput(question="test query"), actor, config))
+        assert result["cache"] == "miss"
+    assert events == [("quota", first_org), ("draft", first_org),
+                      ("quota", second_org), ("draft", second_org)]
+    keys = [call.args[0] for call in api.store_draft.await_args_list]
+    assert len(keys) == 2 and keys[0] != keys[1]

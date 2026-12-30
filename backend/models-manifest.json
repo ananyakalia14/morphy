@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "mode": "local_only",
+  "note": "Candidate identifiers, not verified artifact pins. No implicit downloads or weight redistribution. Record exact digest/revisions after approved local installation and benchmark; optional roles not active.",
+  "roles": [
+    {
+      "role": "sql_generator",
+      "provider": "ollama",
+      "model": "qwen2.5-coder:7b",
+      "digest": null,
+      "verification": "pending runtime",
+      "default_enabled": "local inference configuration"
+    },
+    {
+      "role": "schema_embeddings",
+      "provider": "sentence-transformers",
+      "model": "sentence-transformers/all-MiniLM-L6-v2",
+      "revision": null,
+      "verification": "pending artifact pin",
+      "default_enabled": "cached weights only; lexical fallback"
+    },
+    {
+      "role": "reranker",
+      "provider": "sentence-transformers",
+      "model": "cross-encoder/ms-marco-MiniLM-L6-v2",
+      "revision": null,
+      "verification": "pending P2-03",
+      "default_enabled": false
+    }
+  ]
+}
