@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.env
+.env.*
+!.env.example
+tests/
+*.db
+*.sqlite
+*.duckdb
+*.gguf
+*.safetensors
+*.bin
