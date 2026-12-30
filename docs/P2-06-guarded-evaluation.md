@@ -36,8 +36,8 @@ running; the benchmark itself deliberately runs offline except loopback Ollama.
     $env:MORPHY_RERANKER_REVISION='233902d25c440f23af6f7d6e94d2946bac0bee0a'
     $env:OMP_NUM_THREADS='1'
     $env:MKL_NUM_THREADS='1'
-    python -m app.engine.evaluate_guarded --mode all --per-category 3 --output guarded-sample.json
-    python -m app.engine.evaluate_guarded --mode all --output guarded-full.json
+    python -m app.engine.evaluate_guarded_offline --mode all --per-category 3 --output guarded-sample.json
+    python -m app.engine.evaluate_guarded_offline --mode all --output guarded-full.json
 
 Omit --per-category for all 100 per mode (300 drafts plus bounded repairs);
 --mode lexical/hybrid/rerank runs one configuration. The JSON report records
@@ -73,7 +73,11 @@ All 15 hybrid and rerank cases had non-empty semantic anchors; the reranker appl
 
 Use a new output filename on the first run. The evaluator checkpoints after each case, refuses to overwrite existing reports without `--resume`, and verifies the question sequence, pinned model digest, weights revisions, pipeline-source fingerprint, Python version and dependency versions before resuming. If Ollama becomes unavailable, the current case remains pending rather than filling the benchmark with infrastructure failures.
 
-    python -m app.engine.evaluate_guarded --mode all --output guarded-full-v2.json
-    python -m app.engine.evaluate_guarded --mode all --output guarded-full-v2.json --resume
+    python -m app.engine.evaluate_guarded_offline --mode all --output guarded-full-v2.json
+    python -m app.engine.evaluate_guarded_offline --mode all --output guarded-full-v2.json --resume
 
 Resume with the identical configuration and source checkout. Older reports created before this checkpoint format cannot be resumed; retain them as evidence. Do not run simultaneous evaluators targeting the same output file.
+
+### Offline process boundary
+
+Use `evaluate_guarded_offline` for model runs. It sets HuggingFace telemetry opt-outs and cache-only flags before model imports and installs a Python audit hook rejecting socket connection, datagram and DNS events outside numeric loopback. The evaluation pipeline identity is unchanged, so an existing matching checkpoint can still be resumed. The guard does not supervise native extensions or Ollama's separate process; the operator must ensure that Ollama runs locally without cloud models or telemetry. If unexpected traffic is reported, stop and investigate rather than allowing it. Offline launcher unit tests exercise the address filter and an installed audit hook without making external requests.
