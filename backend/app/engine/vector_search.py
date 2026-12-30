@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import math
 import os
 import struct
 
@@ -10,17 +11,17 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError, ResponseError
 
 
-INDEX = "morphy:schema-index:v1"
-PREFIX = "morphy:schema-vector:v1:"
+INDEX = "morphy:schema-index:v2"
+PREFIX = "morphy:schema-vector:v2:"
 DIMENSIONS = 384
 TTL_SECONDS = 3600
 ANCHOR_LIMIT = 5
 MIN_SIMILARITY = 0.20
 
 
-def fingerprint(database_id, tables):
+def fingerprint(database_id, tables, *, scope=None, revision=None):
     payload = json.dumps(
-        ["all-MiniLM-L6-v2", str(database_id), tables],
+        ["all-MiniLM-L6-v2", str(database_id), tables, scope, revision],
         sort_keys=True,
         separators=(",", ":"),
     )
@@ -43,15 +44,15 @@ async def create_index(client):
             raise
 
 
-async def search(database_id, tables, embeddings, question_embedding):
+async def search(database_id, tables, embeddings, question_embedding, *, scope=None, revision=None):
     url = os.getenv("MORPHY_REDIS_URL")
     if not url or os.getenv("MORPHY_REDIS_SEMANTIC") != "1" or len(tables) > 128:
         return None
 
     names = sorted(tables)
-    scope = fingerprint(database_id, tables)
+    scope = fingerprint(database_id, tables, scope=scope, revision=revision)
     key_prefix = PREFIX + scope + ":"
-    ready = "morphy:schema-ready:v1:" + scope
+    ready = "morphy:schema-ready:v2:" + scope
     count = min(ANCHOR_LIMIT, len(names))
     try:
         async with asyncio.timeout(2), Redis.from_url(
@@ -82,7 +83,10 @@ async def search(database_id, tables, embeddings, question_embedding):
             index = int(key[len(key_prefix):])
             if not 0 <= index < len(names):
                 return None
-            if float(fields[1]) <= 1 - MIN_SIMILARITY:
+            distance = float(fields[1])
+            if not math.isfinite(distance) or not -1e-5 <= distance <= 2 + 1e-5:
+                return None
+            if distance <= 1 - MIN_SIMILARITY:
                 result.append(names[index])
         return result
     except (RedisError, TimeoutError, ValueError, TypeError, IndexError, struct.error):

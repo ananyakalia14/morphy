@@ -6,11 +6,16 @@ import os
 from contextlib import asynccontextmanager
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
+from .reranker import active_revision
 
 
-def generation_key(database, question, model, schema, policy, edges, *, dialect="postgres", source_schema=None):
+def generation_key(database, question, model, schema, policy, edges, *, dialect="postgres", source_schema=None, org_id=None, embedding_revision=None):
     payload = [
-        "v3",
+        "v8",
+        active_revision(),
+        os.getenv("MORPHY_EMBEDDINGS", "auto"),
+        str(org_id),
+        embedding_revision,
         dialect,
         source_schema,
         str(database),

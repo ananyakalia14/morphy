@@ -15,6 +15,7 @@ from . import mysql, quota
 from .security import check_uri, encrypt_uri, decrypt_uri, compile_query
 from .postgres import connection, reflect
 from .nl2sql import draft
+from .retrieval import model_revision
 from .cache import generation_key, read_draft, store_draft
 from .imported import read_csv, execute_csv, parquet_to_csv
 from .csv_queries import ColumnClarification, analytics_sql, question_examples
@@ -448,10 +449,10 @@ async def generate(
     user=Depends(identity),
     config=Depends(settings),
 ):
-    uri, policy, org, kind = await authorized_target(database_id, user, config)
+    uri, policy, org_id, kind = await authorized_target(database_id, user, config)
     if kind != "csv-v1" and not inference_enabled():
         raise HTTPException(422, "Hosted model generation is disabled. Use the SQL editor for remote databases.")
-    await quota.enforce(config, org, user, "generate")
+    await quota.enforce(config, org_id, user, "generate")
     if kind == "csv-v1":
         reflected, _ = await run_in_threadpool(read_csv, uri)
         edges = []
@@ -510,7 +511,7 @@ async def generate(
             raise HTTPException(422, "This question needs a model. Hosted mode supports common CSV analytics and the SQL editor; try a starter question.")
         key = generation_key(
             database_id, payload.question, config.ollama_model, reflected, policy, edges,
-            **compile_options,
+            org_id=org_id, embedding_revision=model_revision(), **compile_options,
         )
         cached = await read_draft(key)
         if cached:
@@ -540,7 +541,7 @@ async def generate(
             config, payload.question, reflected, policy, edges, check_plan,
             result_dialect=dialect,
             source_schema=compile_options.get("source_schema"),
-            database_id=database_id,
+            database_id=database_id, org_id=org_id,
         )
         await store_draft(key, result["sql"])
         return {**result, "cache": "miss"}

@@ -28,6 +28,7 @@ def test_bridge_is_retained_only_when_permitted():
 
 
 def test_correction_stays_inside_masked_schema(monkeypatch):
+    monkeypatch.setenv("MORPHY_INFERENCE_ENABLED", "1")
     schema = {"corp_rev": {"corp_amount": "numeric", "secret_email": "text"}}
     policy = {
         "mode": "QUERY_ONLY",
@@ -47,7 +48,7 @@ def test_correction_stays_inside_masked_schema(monkeypatch):
     wrapper = AsyncMock()
     wrapper.__aenter__.return_value = session
     monkeypatch.setattr(
-        "app.engine.nl2sql.httpx.AsyncClient", Mock(return_value=wrapper)
+        "app.engine.model_provider.httpx.AsyncClient", Mock(return_value=wrapper)
     )
     result = asyncio.run(
         draft(
