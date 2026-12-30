@@ -71,7 +71,7 @@ _PLANNED_CAPABILITIES: dict[str, AdapterCapabilities] = {
         supports_pooling=False,
         supports_tls_verify_full=True,
         supports_binary_equality=False,
-        unavailable_reason="requires_aggregation_policy_compiler",
+        unavailable_reason="requires_typed_api_and_worker_integration",
     ),
 }
 
