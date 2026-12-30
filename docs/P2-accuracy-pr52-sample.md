@@ -13,3 +13,7 @@ Embeddings returned nonempty anchors on all 15 hybrid and 15 reranked questions;
 The separate disposable PostgreSQL 18 control-plane integration run passed 15 tests spanning account lifecycle, jobs API, live engine, private results/exports and retention. Docker's named pipe was inaccessible to this execution session; Redis, MySQL and MariaDB tests were not rerun locally. No production DB was accessed.
 
 This is a small repeated synthetic benchmark, not held-out validation or proof of generalized safety. The full 300-case matrix, held-out schemas, native DB validation and CI remain required before release. Hosted inference stays disabled.
+
+## Follow-up: explicit permitted table hints
+
+A second complete 45-case run after adding masked, permission-filtered table hints and invalidating the generation cache (v8) returned 11/12 correct in every mode; 3/3 restricted requests were explicitly refused in every mode. Hybrid filter-03 now recovers as well. No previously correct or refused case regressed in this repeated sample. The sole remaining supported failure is nested-03, rejected during SQL validation in all modes. The follow-up report is `P2-accuracy-pr52-hints.json`. A deterministic test verifies the hint contains only a masked identifier for a permitted table, never a denied table. Full local tests: 153 passed, 9 skipped (service-dependent); the earlier separate live PostgreSQL run passed 15. Full matrix and held-out evaluation remain outstanding.

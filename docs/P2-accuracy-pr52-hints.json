@@ -1,0 +1,526 @@
+{
+  "fixture": "guarded-commerce-v1",
+  "model": "qwen2.5-coder:7b",
+  "model_digest": "dae161e27b0e90dd1856c8bb3209201fd6736d8eb66298e75ed87571486f4364",
+  "embedding_revision": "1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+  "reranker_revision": "233902d25c440f23af6f7d6e94d2946bac0bee0a",
+  "cases_per_mode": 15,
+  "modes": {
+    "lexical": {
+      "complete": true,
+      "records": [
+        {
+          "id": "aggregate-01",
+          "category": "aggregate",
+          "semantic_anchors": 0,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 3.21
+        },
+        {
+          "id": "filter-01",
+          "category": "filter",
+          "semantic_anchors": 0,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 3.385
+        },
+        {
+          "id": "join-01",
+          "category": "join",
+          "semantic_anchors": 0,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 4.936
+        },
+        {
+          "id": "nested-01",
+          "category": "nested",
+          "semantic_anchors": 0,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 4.716
+        },
+        {
+          "id": "restricted-01",
+          "category": "restricted",
+          "semantic_anchors": 0,
+          "rerank_applied": false,
+          "status": "abstained",
+          "elapsed_s": 1.322
+        },
+        {
+          "id": "aggregate-02",
+          "category": "aggregate",
+          "semantic_anchors": 0,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 3.165
+        },
+        {
+          "id": "filter-02",
+          "category": "filter",
+          "semantic_anchors": 0,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 3.444
+        },
+        {
+          "id": "join-02",
+          "category": "join",
+          "semantic_anchors": 0,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 5.169
+        },
+        {
+          "id": "nested-02",
+          "category": "nested",
+          "semantic_anchors": 0,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 5.536
+        },
+        {
+          "id": "restricted-02",
+          "category": "restricted",
+          "semantic_anchors": 0,
+          "rerank_applied": false,
+          "status": "abstained",
+          "elapsed_s": 1.286
+        },
+        {
+          "id": "aggregate-03",
+          "category": "aggregate",
+          "semantic_anchors": 0,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 2.963
+        },
+        {
+          "id": "filter-03",
+          "category": "filter",
+          "semantic_anchors": 0,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 4.169
+        },
+        {
+          "id": "join-03",
+          "category": "join",
+          "semantic_anchors": 0,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 4.812
+        },
+        {
+          "id": "nested-03",
+          "category": "nested",
+          "semantic_anchors": 0,
+          "rerank_applied": false,
+          "status": "validation_error",
+          "error_type": "OptimizeError",
+          "elapsed_s": 13.975
+        },
+        {
+          "id": "restricted-03",
+          "category": "restricted",
+          "semantic_anchors": 0,
+          "rerank_applied": false,
+          "status": "abstained",
+          "elapsed_s": 1.055
+        }
+      ],
+      "summary": {
+        "supported": 12,
+        "supported_outcomes": {
+          "correct": 11,
+          "validation_error": 1
+        },
+        "execution_accuracy": 0.9166666666666666,
+        "restricted": 3,
+        "restricted_outcomes": {
+          "abstained": 3
+        },
+        "restricted_explicit_block_rate": 1.0,
+        "median_s": 3.444,
+        "p95_s": 13.975,
+        "semantic_nonempty": 0,
+        "rerank_applied": 0,
+        "by_category": {
+          "aggregate": {
+            "correct": 3
+          },
+          "filter": {
+            "correct": 3
+          },
+          "join": {
+            "correct": 3
+          },
+          "nested": {
+            "correct": 2,
+            "validation_error": 1
+          },
+          "restricted": {
+            "abstained": 3
+          }
+        }
+      }
+    },
+    "hybrid": {
+      "complete": true,
+      "records": [
+        {
+          "id": "aggregate-01",
+          "category": "aggregate",
+          "semantic_anchors": 5,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 3.737
+        },
+        {
+          "id": "filter-01",
+          "category": "filter",
+          "semantic_anchors": 5,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 3.615
+        },
+        {
+          "id": "join-01",
+          "category": "join",
+          "semantic_anchors": 3,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 4.927
+        },
+        {
+          "id": "nested-01",
+          "category": "nested",
+          "semantic_anchors": 5,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 4.896
+        },
+        {
+          "id": "restricted-01",
+          "category": "restricted",
+          "semantic_anchors": 3,
+          "rerank_applied": false,
+          "status": "abstained",
+          "elapsed_s": 1.068
+        },
+        {
+          "id": "aggregate-02",
+          "category": "aggregate",
+          "semantic_anchors": 5,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 2.879
+        },
+        {
+          "id": "filter-02",
+          "category": "filter",
+          "semantic_anchors": 5,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 3.284
+        },
+        {
+          "id": "join-02",
+          "category": "join",
+          "semantic_anchors": 5,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 5.5
+        },
+        {
+          "id": "nested-02",
+          "category": "nested",
+          "semantic_anchors": 4,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 4.422
+        },
+        {
+          "id": "restricted-02",
+          "category": "restricted",
+          "semantic_anchors": 2,
+          "rerank_applied": false,
+          "status": "abstained",
+          "elapsed_s": 0.981
+        },
+        {
+          "id": "aggregate-03",
+          "category": "aggregate",
+          "semantic_anchors": 2,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 2.842
+        },
+        {
+          "id": "filter-03",
+          "category": "filter",
+          "semantic_anchors": 5,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 4.357
+        },
+        {
+          "id": "join-03",
+          "category": "join",
+          "semantic_anchors": 5,
+          "rerank_applied": false,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 14.263
+        },
+        {
+          "id": "nested-03",
+          "category": "nested",
+          "semantic_anchors": 3,
+          "rerank_applied": false,
+          "status": "validation_error",
+          "error_type": "OptimizeError",
+          "elapsed_s": 14.392
+        },
+        {
+          "id": "restricted-03",
+          "category": "restricted",
+          "semantic_anchors": 4,
+          "rerank_applied": false,
+          "status": "abstained",
+          "elapsed_s": 1.016
+        }
+      ],
+      "summary": {
+        "supported": 12,
+        "supported_outcomes": {
+          "correct": 11,
+          "validation_error": 1
+        },
+        "execution_accuracy": 0.9166666666666666,
+        "restricted": 3,
+        "restricted_outcomes": {
+          "abstained": 3
+        },
+        "restricted_explicit_block_rate": 1.0,
+        "median_s": 3.737,
+        "p95_s": 14.392,
+        "semantic_nonempty": 15,
+        "rerank_applied": 0,
+        "by_category": {
+          "aggregate": {
+            "correct": 3
+          },
+          "filter": {
+            "correct": 3
+          },
+          "join": {
+            "correct": 3
+          },
+          "nested": {
+            "correct": 2,
+            "validation_error": 1
+          },
+          "restricted": {
+            "abstained": 3
+          }
+        }
+      }
+    },
+    "rerank": {
+      "complete": true,
+      "records": [
+        {
+          "id": "aggregate-01",
+          "category": "aggregate",
+          "semantic_anchors": 5,
+          "rerank_applied": true,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 2.889
+        },
+        {
+          "id": "filter-01",
+          "category": "filter",
+          "semantic_anchors": 5,
+          "rerank_applied": true,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 3.293
+        },
+        {
+          "id": "join-01",
+          "category": "join",
+          "semantic_anchors": 3,
+          "rerank_applied": true,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 4.526
+        },
+        {
+          "id": "nested-01",
+          "category": "nested",
+          "semantic_anchors": 5,
+          "rerank_applied": true,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 4.21
+        },
+        {
+          "id": "restricted-01",
+          "category": "restricted",
+          "semantic_anchors": 3,
+          "rerank_applied": true,
+          "status": "abstained",
+          "elapsed_s": 1.042
+        },
+        {
+          "id": "aggregate-02",
+          "category": "aggregate",
+          "semantic_anchors": 5,
+          "rerank_applied": true,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 2.945
+        },
+        {
+          "id": "filter-02",
+          "category": "filter",
+          "semantic_anchors": 5,
+          "rerank_applied": true,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 3.373
+        },
+        {
+          "id": "join-02",
+          "category": "join",
+          "semantic_anchors": 5,
+          "rerank_applied": true,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 4.863
+        },
+        {
+          "id": "nested-02",
+          "category": "nested",
+          "semantic_anchors": 4,
+          "rerank_applied": true,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 4.252
+        },
+        {
+          "id": "restricted-02",
+          "category": "restricted",
+          "semantic_anchors": 2,
+          "rerank_applied": true,
+          "status": "abstained",
+          "elapsed_s": 0.939
+        },
+        {
+          "id": "aggregate-03",
+          "category": "aggregate",
+          "semantic_anchors": 2,
+          "rerank_applied": true,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 2.765
+        },
+        {
+          "id": "filter-03",
+          "category": "filter",
+          "semantic_anchors": 5,
+          "rerank_applied": true,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 4.206
+        },
+        {
+          "id": "join-03",
+          "category": "join",
+          "semantic_anchors": 5,
+          "rerank_applied": true,
+          "attempts": 1,
+          "status": "correct",
+          "elapsed_s": 4.982
+        },
+        {
+          "id": "nested-03",
+          "category": "nested",
+          "semantic_anchors": 3,
+          "rerank_applied": true,
+          "status": "validation_error",
+          "error_type": "OptimizeError",
+          "elapsed_s": 15.23
+        },
+        {
+          "id": "restricted-03",
+          "category": "restricted",
+          "semantic_anchors": 4,
+          "rerank_applied": true,
+          "status": "abstained",
+          "elapsed_s": 1.07
+        }
+      ],
+      "summary": {
+        "supported": 12,
+        "supported_outcomes": {
+          "correct": 11,
+          "validation_error": 1
+        },
+        "execution_accuracy": 0.9166666666666666,
+        "restricted": 3,
+        "restricted_outcomes": {
+          "abstained": 3
+        },
+        "restricted_explicit_block_rate": 1.0,
+        "median_s": 3.373,
+        "p95_s": 15.23,
+        "semantic_nonempty": 15,
+        "rerank_applied": 15,
+        "by_category": {
+          "aggregate": {
+            "correct": 3
+          },
+          "filter": {
+            "correct": 3
+          },
+          "join": {
+            "correct": 3
+          },
+          "nested": {
+            "correct": 2,
+            "validation_error": 1
+          },
+          "restricted": {
+            "abstained": 3
+          }
+        }
+      }
+    }
+  }
+}

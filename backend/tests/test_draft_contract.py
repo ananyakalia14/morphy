@@ -83,3 +83,17 @@ def test_invalid_question_fails_before_model():
         with pytest.raises(ValueError, match="Invalid question"):
             asyncio.run(nl2sql.draft(SimpleNamespace(), question, SCHEMA, POLICY, [], provider=provider))
     provider.complete.assert_not_awaited()
+
+
+def test_explicit_table_hint_is_masked_and_permission_scoped(monkeypatch):
+    schema = {"orders": {"amount": "numeric"}, "payments": {"amount": "numeric"},
+              "staff_private": {"salary": "numeric"}}
+    policy = {"mode": "QUERY_ONLY", "table_columns": {"orders": ["amount"], "payments": ["amount"]}, "row_rules": []}
+    g = nl2sql.Glossary({"orders": schema["orders"], "payments": schema["payments"]}, [])
+    good = json.dumps({"kind": "sql", "sql": f'SELECT SUM({g.columns["orders"]["amount"]}) FROM {g.tables["orders"]}'})
+    provider = SimpleNamespace(name="fixture", complete=AsyncMock(return_value=good))
+    monkeypatch.setenv("MORPHY_EMBEDDINGS", "off")
+    asyncio.run(nl2sql.draft(SimpleNamespace(), "total amount for orders; staff private", schema, policy, [], provider=provider))
+    guide = json.loads(provider.complete.await_args.args[0][0]["content"].split("Schema data (JSON): ", 1)[1])
+    assert guide["explicit_table_hints"] == [g.tables["orders"]]
+    assert "staff_private" not in json.dumps(guide)
