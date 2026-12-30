@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .base import AdapterCapabilities, AdapterConfigError, DatabaseAdapter
+from .clickhouse import ClickHouseAdapter
 from .mysql import MySqlFamilyAdapter
 from .postgres import PostgresAdapter
 from .sqlite_csv import SqliteCsvAdapter
@@ -47,19 +48,6 @@ _PLANNED_CAPABILITIES: dict[str, AdapterCapabilities] = {
         supports_binary_equality=False,
         unavailable_reason="not_implemented",
     ),
-    "clickhouse": AdapterCapabilities(
-        dialect="clickhouse",
-        sql_dialect="clickhouse",
-        supports_remote_uri=True,
-        supports_file_import=False,
-        supports_foreign_keys=False,
-        supports_explain_plan=True,
-        supports_cancellation=False,
-        supports_pooling=False,
-        supports_tls_verify_full=True,
-        supports_binary_equality=False,
-        unavailable_reason="not_implemented",
-    ),
     "mongodb": AdapterCapabilities(
         dialect="mongodb",
         sql_dialect="mongodb",
@@ -81,6 +69,8 @@ def get_adapter(
 ) -> DatabaseAdapter:
     if dialect == "sqlite":
         return SqliteCsvAdapter()
+    if dialect == "clickhouse":
+        return ClickHouseAdapter(allowed_hosts)
     if dialect == "postgres":
         return PostgresAdapter(allowed_hosts)
     if dialect in {"mysql", "mariadb"}:
@@ -96,5 +86,6 @@ def list_capabilities(
         MySqlFamilyAdapter("mysql", allowed_hosts).get_capabilities(),
         MySqlFamilyAdapter("mariadb", allowed_hosts).get_capabilities(),
         SqliteCsvAdapter().get_capabilities(),
+        ClickHouseAdapter(allowed_hosts).get_capabilities(),
     ]
     return [*implemented, *_PLANNED_CAPABILITIES.values()]

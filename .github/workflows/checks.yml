@@ -75,6 +75,11 @@ jobs:
         ports:
           - "127.0.0.1:55337:3306"
         options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 5s --health-timeout 3s --health-retries 20
+      clickhouse:
+        image: clickhouse/clickhouse-server:24.8-alpine
+        ports:
+          - "127.0.0.1:58123:8123"
+        options: --health-cmd "wget --spider -q http://127.0.0.1:8123/ping" --health-interval 5s --health-timeout 3s --health-retries 20
     env:
       PGHOST: 127.0.0.1
       PGPORT: "55422"
@@ -113,6 +118,14 @@ jobs:
         run: |
           MORPHY_TEST_MYSQL_URI='mysql://morphy_reader:fixture-read-only@127.0.0.1:55336/morphy_fixture?sslmode=disable' python -m pytest tests/test_mysql.py -q
           MORPHY_TEST_MYSQL_URI='mariadb://morphy_reader:fixture-read-only@127.0.0.1:55337/morphy_fixture?sslmode=disable' python -m pytest tests/test_mysql.py -q
+        working-directory: backend
+      - name: Set up ClickHouse fixture and verify live ClickHouse adapter
+        env:
+          MORPHY_ADAPTER_CLICKHOUSE_URI: clickhouse://morphy_reader:fixture-read-only@127.0.0.1:58123/morphy_fixture?sslmode=disable
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        run: |
+          docker exec -i ${{ job.services.clickhouse.id }} clickhouse-client --multiquery < ../tests/clickhouse-fixture.sql
+          python -m pytest tests/test_clickhouse_adapter.py -v
         working-directory: backend
 
   cli-cross-platform:
