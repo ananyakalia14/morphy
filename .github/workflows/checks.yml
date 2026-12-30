@@ -75,6 +75,14 @@ jobs:
         ports:
           - "127.0.0.1:55337:3306"
         options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 5s --health-timeout 3s --health-retries 20
+      mongodb:
+        image: mongo:8.0
+        env:
+          MONGO_INITDB_ROOT_USERNAME: fixture-root
+          MONGO_INITDB_ROOT_PASSWORD: fixture-root-pw
+        ports:
+          - "127.0.0.1:57017:27017"
+        options: --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1}).ok' | grep -q 1" --health-interval 5s --health-timeout 3s --health-retries 20
     env:
       PGHOST: 127.0.0.1
       PGPORT: "55422"
@@ -113,6 +121,17 @@ jobs:
         run: |
           MORPHY_TEST_MYSQL_URI='mysql://morphy_reader:fixture-read-only@127.0.0.1:55336/morphy_fixture?sslmode=disable' python -m pytest tests/test_mysql.py -q
           MORPHY_TEST_MYSQL_URI='mariadb://morphy_reader:fixture-read-only@127.0.0.1:55337/morphy_fixture?sslmode=disable' python -m pytest tests/test_mysql.py -q
+        working-directory: backend
+      - name: Set up MongoDB 8.0 fixture and verify live adversarial acceptance suite
+        env:
+          MORPHY_ADAPTER_MONGODB_URI: mongodb://morphy_reader:fixture-read-only@127.0.0.1:57017/morphy_fixture?directConnection=true&authSource=morphy_fixture
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        run: |
+          python -m pip install -r requirements-mongodb.txt
+          docker exec -i ${{ job.services.mongodb.id }} mongosh --quiet "mongodb://fixture-root:fixture-root-pw@127.0.0.1:27017/admin" < ../tests/mongodb-fixture.js
+          python -c "import pymongo; print('pymongo:', pymongo.__version__)"
+          docker exec ${{ job.services.mongodb.id }} mongod --version | head -n 1
+          python -m pytest tests/test_mongo_policy.py tests/test_mongo_adapter.py -v
         working-directory: backend
 
   cli-cross-platform:
