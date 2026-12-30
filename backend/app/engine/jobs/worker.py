@@ -20,38 +20,14 @@ import threading
 from typing import Any, Callable, Protocol
 from uuid import UUID, uuid4
 
+from ..results import allocate_object_key, build_result_aad
+
 log = logging.getLogger("morphy.worker")
 
 MAX_RESULT_PLAINTEXT_BYTES = 10 * 1024 * 1024
 MAX_RESULT_TTL_SECONDS = 24 * 3600
 DEFAULT_HEARTBEAT_INTERVAL_S = 10.0
 DEFAULT_POLL_INTERVAL_S = 1.0
-
-
-def allocate_object_key() -> str:
-    """Allocate a fresh canonical lowercase UUID object key for one attempt."""
-    return f"results/{str(uuid4()).lower()}.enc"
-
-
-def build_result_aad(
-    org_id: UUID | str,
-    job_id: UUID | str,
-    object_key: str,
-    lease_epoch: int,
-) -> bytes:
-    """Canonical UTF-8 JSON AAD per docs/P4-05-job-storage-contract.md."""
-    canonical = json.dumps(
-        [
-            "morphy-result-v1",
-            str(UUID(str(org_id))).lower(),
-            str(UUID(str(job_id))).lower(),
-            object_key,
-            int(lease_epoch),
-        ],
-        separators=(",", ":"),
-        ensure_ascii=True,
-    )
-    return canonical.encode("utf-8")
 
 
 class WorkerCancellationToken:
@@ -469,7 +445,13 @@ class JobWorker:
 
             # Reauthorize again immediately before publication.
             pub_check = await self.reauthorizer.authorize(job)
-            self._validate_authorized_fingerprints(job, pub_check)
+            try:
+                self._validate_authorized_fingerprints(job, pub_check)
+            finally:
+                pub_adapter = getattr(pub_check, "adapter", None)
+                if pub_adapter is not None and pub_adapter is not adapter:
+                    with suppress(Exception):
+                        await pub_adapter.close()
             if lease_lost.is_set() or cancel_token.is_cancelled():
                 status = await self._fail_fenced(job, "CANCELLED")
                 return ProcessOutcome(job_id=job.id, status=status, error_code="CANCELLED")
@@ -493,27 +475,58 @@ class JobWorker:
                 status = await self._fail_fenced(job, "CANCELLED")
                 return ProcessOutcome(job_id=job.id, status=status, error_code="CANCELLED")
 
-            # Stop heartbeat ONLY after publication commits (keeps lease alive during upload).
+            # Keep heartbeat running until publication transaction commits.
+            # If the reauthorizer supports in-transaction locking, serialize
+            # policy/credential checks with publish_query_result under the org lock.
             pub_conn = None
+            verify_tx = getattr(self.reauthorizer, "verify_in_transaction", None)
             try:
                 pub_conn = await self._connector(self.control_dsn)
-                published = await pub_conn.fetchval(
-                    """
-                    SELECT morphy_private.publish_query_result(
-                        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
+                if callable(verify_tx):
+                    async with pub_conn.transaction():
+                        await verify_tx(pub_conn, job)
+                        published = await pub_conn.fetchval(
+                            """
+                            SELECT morphy_private.publish_query_result(
+                                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
+                            )
+                            """,
+                            job.id,
+                            self.worker_id,
+                            job.lease_epoch,
+                            artifact.object_key,
+                            artifact.plaintext_sha256,
+                            artifact.ciphertext_sha256,
+                            artifact.plaintext_bytes,
+                            artifact.ciphertext_bytes,
+                            artifact.content_type,
+                            artifact.key_version,
+                            artifact.expires_at,
+                        )
+                else:
+                    published = await pub_conn.fetchval(
+                        """
+                        SELECT morphy_private.publish_query_result(
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
+                        )
+                        """,
+                        job.id,
+                        self.worker_id,
+                        job.lease_epoch,
+                        artifact.object_key,
+                        artifact.plaintext_sha256,
+                        artifact.ciphertext_sha256,
+                        artifact.plaintext_bytes,
+                        artifact.ciphertext_bytes,
+                        artifact.content_type,
+                        artifact.key_version,
+                        artifact.expires_at,
                     )
-                    """,
-                    job.id,
-                    self.worker_id,
-                    job.lease_epoch,
-                    artifact.object_key,
-                    artifact.plaintext_sha256,
-                    artifact.ciphertext_sha256,
-                    artifact.plaintext_bytes,
-                    artifact.ciphertext_bytes,
-                    artifact.content_type,
-                    artifact.key_version,
-                    artifact.expires_at,
+            except ReauthorizationError as error:
+                await self._safe_delete_uncommitted(artifact.object_key)
+                status = await self._fail_fenced(job, error.code)
+                return ProcessOutcome(
+                    job_id=job.id, status=status, error_code=error.code
                 )
             except Exception:
                 # Uncertain commit outcome: reconcile manifest BEFORE deleting artifact!

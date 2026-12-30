@@ -172,8 +172,8 @@ def make_plan_hash(
     database_id: UUID | None = None,
     dialect: str | None = None,
     source_schema: str | None = None,
-    policy_version: int | None = None,
-    schema_version: int | None = None,
+    policy_version: str | int | None = None,
+    schema_version: str | int | None = None,
 ) -> str:
     payload = json.dumps(
         [
@@ -199,8 +199,8 @@ class CompiledPlan:
     sql: str
     plan_hash: str
     lease_fingerprint: str
-    policy_version: int | None = None
-    schema_version: int | None = None
+    policy_version: str | int | None = None
+    schema_version: str | int | None = None
     source_schema: str | None = None
 
 
@@ -209,8 +209,8 @@ def create_compiled_plan(
     sql: str,
     *,
     sql_dialect: str,
-    policy_version: int | None = None,
-    schema_version: int | None = None,
+    policy_version: str | int | None = None,
+    schema_version: str | int | None = None,
 ) -> CompiledPlan:
     """Bind a compiler-validated SQL string to its target CredentialLease."""
     return CompiledPlan(

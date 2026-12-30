@@ -206,3 +206,32 @@ class WorkerReauthorizer:
         except (asyncpg.PostgresError, OSError, TimeoutError):
             raise ReauthorizationError("ADAPTER_UNAVAILABLE") from None
 
+    async def verify_in_transaction(self, conn, job):
+        """Hold the org lock while checking membership, policy, and credential digests.
+
+        Prevents policy revocation or credential rotation from racing between
+        post-upload reauthorization and atomic publish_query_result() commit.
+        """
+        from .jobs.worker import ReauthorizationError
+
+        try:
+            if os.getenv("MORPHY_JOBS_ENABLED") != "1" or os.getenv("VERCEL"):
+                raise ReauthorizationError("POLICY_DENIED")
+            if job.key_version != KEY_VERSION:
+                raise ReauthorizationError("PLAN_STALE")
+            envelope = unseal(self.config.encryption_key, job.org_id, job.database_id,
+                              job.actor_id, job.request_ciphertext)
+            current = await source_in_transaction(
+                conn, self.config, job.actor_id, job.database_id, job.org_id, lock=True
+            )
+            if not hmac.compare_digest(envelope["credential_hash"], current.credential_hash):
+                raise ReauthorizationError("PLAN_STALE")
+            if policy_digest(current.policy) != job.policy_version:
+                raise ReauthorizationError("PLAN_STALE")
+        except HTTPException as error:
+            raise ReauthorizationError(
+                "POLICY_DENIED" if error.status_code in {403, 404} else "PLAN_STALE"
+            ) from None
+        except (ValueError, TypeError, KeyError, InvalidTag):
+            raise ReauthorizationError("PLAN_STALE") from None
+
