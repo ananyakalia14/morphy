@@ -45,6 +45,20 @@ jobs:
       - run: sq --help
       - run: python -m pytest cli/tests -q
       - run: python -m compileall -q cli/morphy_cli backend/app
+      - name: Validate worker Docker image and Compose config
+        env:
+          MORPHY_RESULT_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+          MORPHY_SUPABASE_URL: https://example.supabase.co
+          MORPHY_SUPABASE_PUBLIC_KEY: ci-placeholder
+          MORPHY_CONTROL_DSN: postgresql://postgres@127.0.0.1:55422/postgres
+          MORPHY_ENCRYPTION_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+          MORPHY_TARGET_HOSTS: 127.0.0.1:55422
+        run: |
+          docker compose -f backend/docker-compose.worker.yml config --quiet
+          docker build -f backend/Dockerfile.worker -t morphy-worker:ci backend
+          test "$(docker run --rm morphy-worker:ci whoami)" = "morphy"
+          docker run --rm morphy-worker:ci python -m app.engine.jobs --help
+          docker run --rm morphy-worker:ci python -m app.engine.retention --help
 
   sql-policies:
     runs-on: ubuntu-latest

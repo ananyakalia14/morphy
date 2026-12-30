@@ -36,6 +36,18 @@ python -m app.engine.jobs --poll-interval 1.0 --heartbeat-interval 10.0
 python -m app.engine.retention
 ```
 
+## Container Packaging (Docker)
+
+```bash
+# Build non-root worker image (includes Parquet & DuckDB extras):
+docker build -f backend/Dockerfile.worker -t morphy-worker:local backend
+
+# Start paired worker + retention sharing the private morphy-private-results volume:
+docker compose -f backend/docker-compose.worker.yml --env-file worker.env up -d --build
+```
+
+The container runs as UID/GID `10001` (`morphy`) with a read-only root filesystem, `cap_drop: [ALL]`, `no-new-privileges:true`, zero exposed ports, and `0700` permissions on `/var/lib/morphy/results`.
+
 All worker logs are single-line redacted JSON (`ts`, `level`, `logger`, `message`) stripping connection URIs, bearer tokens, JWTs, and secret key-value pairs.
 
 ## Crash & Lease Recovery
