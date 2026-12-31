@@ -114,8 +114,7 @@ begin
   exception when insufficient_privilege then null; end;
   perform public.save_permission(o,r,role_id0,null,'QUERY_ONLY','{"customers":["id","name"]}','[]');
 
-  -- Simulate a future typed enqueue only in this rolled-back transaction.
-  alter table morphy_private.query_jobs drop constraint query_jobs_sql_only_until_typed_dispatch;
+  -- Synthetic hash-only approval fixtures never commit.
   insert into morphy_private.query_jobs(id,org_id,database_id,actor_id,job_kind,idempotency_key_hash,
     request_hash,request_ciphertext,key_version,plan_hash,policy_version,schema_version)
     values(j,o,l,a,'federation_v1',repeat('1',64),h,cipher,'job-aesgcm-v2',h,h,h);

@@ -51,7 +51,7 @@ def test_live_sql_visibility_status_result_export_and_replay_deny_typed_job():
         tx = conn.transaction()
         await tx.start()
         try:
-            # The temporary gate change and every fixture are rolled back in
+            # Every synthetic incomplete fixture is rolled back in
             # the SAME DB transaction. Other sessions never see typed jobs.
             actor, jid, export_id = uuid4(), uuid4(), uuid4()
             h = "a" * 64
@@ -64,7 +64,6 @@ def test_live_sql_visibility_status_result_export_and_replay_deny_typed_job():
             role=await conn.fetchval("SELECT role_id FROM public.memberships WHERE org_id=$1 AND user_id=$2",org,actor)
             await conn.execute("SELECT public.save_permission($1,$2,$3,NULL,'QUERY_ONLY',$4::jsonb,'[]')",
                                org,db,role,'{"records":["amount"]}')
-            await conn.execute("ALTER TABLE morphy_private.query_jobs DROP CONSTRAINT query_jobs_sql_only_until_typed_dispatch")
             await conn.execute("""INSERT INTO morphy_private.query_jobs(
               id,org_id,database_id,actor_id,job_kind,idempotency_key_hash,request_hash,request_ciphertext,
               key_version,plan_hash,policy_version,schema_version,state,attempt,lease_epoch,finished_at)

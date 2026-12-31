@@ -1,5 +1,4 @@
--- Disposable PostgreSQL only. The temporary gate relaxation and all
--- synthetic fixture rows are rolled back, including the DDL.
+-- Disposable PostgreSQL only. Synthetic incomplete records are rolled back.
 begin;
 do $$
 declare
@@ -36,7 +35,8 @@ begin
     insert into morphy_private.query_jobs(id,org_id,database_id,actor_id,job_kind,
         idempotency_key_hash,request_hash,request_ciphertext,key_version,plan_hash,policy_version,schema_version)
       values(fed_id,o,l,a,'federation_v1',repeat('2',64),h,cipher,'job-aesgcm-v2',h,h,h);
-    raise exception 'Federation accepted before typed dispatch';
+    set constraints morphy_private.federation_enqueue_complete immediate;
+    raise exception 'Incomplete federation accepted';
   exception when check_violation then null; end;
   begin
     insert into morphy_private.job_sources(org_id,job_id,source_role,database_id,dialect,source_schema,
@@ -45,8 +45,8 @@ begin
     raise exception 'Source attached to legacy SQL job';
   exception when check_violation or foreign_key_violation then null; end;
 
-  -- Simulate a future reviewed migration ONLY in this rolled-back test.
-  alter table morphy_private.query_jobs drop constraint query_jobs_sql_only_until_typed_dispatch;
+  -- Synthetic incomplete records never commit; exercise legacy isolation.
+  set constraints morphy_private.federation_enqueue_complete deferred;
   insert into morphy_private.query_jobs(id,org_id,database_id,actor_id,job_kind,
       idempotency_key_hash,request_hash,request_ciphertext,key_version,plan_hash,policy_version,schema_version)
     values(fed_id,o,l,a,'federation_v1',repeat('2',64),h,cipher,'job-aesgcm-v2',h,h,h);
