@@ -17,6 +17,7 @@ import asyncio
 from collections import defaultdict
 from dataclasses import dataclass, field
 import time
+import math
 from typing import Any, AsyncIterator, Iterable, Iterator, Sequence
 
 from .codec import (
@@ -158,6 +159,7 @@ async def execute_federation(
     *,
     cancel: Any | None = None,
     memory_budget_bytes: int = HARD_MEMORY_BYTES,
+    attempt_deadline: float | None = None,
 ) -> FederationResult:
     """Run a pure bounded INNER equijoin over two preauthorized synthetic streams."""
     if not isinstance(plan, FederationPlan):
@@ -174,6 +176,11 @@ async def execute_federation(
 
     started = time.perf_counter()
     deadline = time.monotonic() + plan.limits.timeout_seconds
+    if attempt_deadline is not None:
+        if type(attempt_deadline) not in (int, float) or not math.isfinite(attempt_deadline):
+            await _close_streams(left, right)
+            raise FederationInputError("Invalid attempt deadline.")
+        deadline = min(deadline, attempt_deadline)
 
     left_proj_cols = tuple(dict.fromkeys(o.column for o in plan.output if o.side == "left"))
     right_proj_cols = tuple(dict.fromkeys(o.column for o in plan.output if o.side == "right"))
@@ -315,7 +322,8 @@ async def execute_federation(
                     joined = tuple(
                         (left_proj if side == 0 else right_proj)[pos] for side, pos in out_mapping
                     )
-                    row_bytes = encoded_json_bytes(list(joined)) + (1 if out_rows else 0)
+                    row_bytes = (encoded_json_bytes(list(joined)) + (1 if out_rows else 0)
+                                 + len(str(len(out_rows) + 1)) - len(str(len(out_rows))))
                     if output_bytes + row_bytes > plan.limits.output_bytes:
                         raise FederationLimitExceeded("Joined result exceeded output_bytes limit.")
                     _charge_memory(estimate_row_memory_bytes(joined))

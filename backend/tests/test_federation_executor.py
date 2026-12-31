@@ -130,18 +130,18 @@ def test_exact_utf8_text_join_no_folding_or_normalization():
             {"side": "right", "column": "label", "alias": "rlabel"},
         ],
     )
-    nfc = "\u00e9"       # é composed
+    nfc = "\u00e9"       # � composed
     nfd = "e\u0301"      # e + combining acute
     left = SourceStream(
         LEFT_ID, "orders", ("code",), ("text",),
-        [("A",), ("a",), ("a ",), (nfc,), ("日本語🚀",), (None,)],
+        [("A",), ("a",), ("a ",), (nfc,), ("?????",), (None,)],
     )
     right = SourceStream(
         RIGHT_ID, "customers", ("code", "label"), ("varchar", "text"),
-        [("A", "upper"), ("a", "lower"), ("a", "dup_lower"), (nfd, "nfd"), ("日本語🚀", "emoji"), (None, "null")],
+        [("A", "upper"), ("a", "lower"), ("a", "dup_lower"), (nfd, "nfd"), ("?????", "emoji"), (None, "null")],
     )
     res = asyncio.run(execute_federation(plan, left, right))
-    assert sorted(res.rows) == sorted([("A", "upper"), ("a", "lower"), ("a", "dup_lower"), ("日本語🚀", "emoji")])
+    assert sorted(res.rows) == sorted([("A", "upper"), ("a", "lower"), ("a", "dup_lower"), ("?????", "emoji")])
     assert left.closed and right.closed
 
 
@@ -325,3 +325,26 @@ def test_truncated_incomplete_timeout_and_cancel_cleanup():
         assert ls.closed and rs.closed
 
     asyncio.run(run_timeout())
+
+
+def test_executor_respects_already_elapsed_attempt_deadline():
+    import time
+    plan = _make_plan()
+    left = SourceStream(LEFT_ID, "orders", ("customer_id", "amount"), ("int64", "int64"), [(1, 10)])
+    right = SourceStream(RIGHT_ID, "customers", ("id", "name"), ("int64", "text"), [(1, "A")])
+    with pytest.raises(FederationTimeout):
+        asyncio.run(execute_federation(plan, left, right, attempt_deadline=time.monotonic() - 1))
+    assert left.closed and right.closed
+
+
+def test_output_byte_accounting_includes_multidigit_row_count():
+    from app.engine.federation.codec import encoded_json_bytes
+    plan = _make_plan()
+    left = SourceStream(LEFT_ID, "orders", ("customer_id", "amount"), ("int64", "int64"),
+                        [(1, i) for i in range(12)])
+    right = SourceStream(RIGHT_ID, "customers", ("id", "name"), ("int64", "text"), [(1, "A")])
+    result = asyncio.run(execute_federation(plan, left, right))
+    assert result.row_count == 12
+    assert result.output_bytes == encoded_json_bytes({"columns": list(result.columns),
+        "column_types": list(result.column_types), "rows": [list(row) for row in result.rows],
+        "row_count": 12, "truncated": False})

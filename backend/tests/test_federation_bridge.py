@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 import asyncpg
 import pytest
 
-from app.engine.adapters.base import CredentialLease
+from app.engine.adapters.base import CredentialLease, QueryResult
 from app.engine.federation.bridge import (
     AuthorizedSourceBinding,
     execute_federation_with_adapters,
@@ -18,6 +18,7 @@ from app.engine.federation.codec import (
     FederationError,
     FederationInputError,
     FederationLimitExceeded,
+    FederationTimeout,
 )
 from app.engine.federation.plan import parse_plan
 
@@ -235,3 +236,99 @@ def test_live_postgres_and_sqlite_federation_bridge():
             await admin.close()
 
     asyncio.run(scenario())
+
+
+class _BudgetAdapter:
+    def __init__(self, columns, rows, limits_seen, *, delay=0, bad_projection=False, bad_count=False):
+        self.columns = columns
+        self.rows = rows
+        self.limits_seen = limits_seen
+        self.delay = delay
+        self.bad_projection = bad_projection
+        self.bad_count = bad_count
+        self.closed = False
+
+    async def connect(self, lease):
+        await asyncio.sleep(self.delay)
+
+    async def reflect_schema(self):
+        return {"records": {c: "text" for c in self.columns}}
+
+    async def validate_plan(self, plan):
+        pass
+
+    async def execute_readonly(self, plan, limits, cancel=None):
+        self.limits_seen.append(limits.max_bytes)
+        return QueryResult(
+            columns=list(reversed(self.columns)) if self.bad_projection else self.columns,
+            column_types=["text"] * len(self.columns),
+            rows=self.rows,
+            row_count=len(self.rows) + int(self.bad_count),
+            truncated=False, elapsed_ms=0, bytes_read=10, sql=plan.sql,
+        )
+
+    async def close(self):
+        self.closed = True
+
+
+def _budget_fixture(**limits):
+    l_id, r_id = str(uuid4()), str(uuid4())
+    defaults = dict(input_rows_per_source=5, input_bytes_total=2000, output_rows=10,
+                    output_bytes=2000, timeout_seconds=3)
+    defaults.update(limits)
+    plan = _plan(l_id, r_id, "records", "records", limits=defaults)
+    left = _csv_binding(l_id, "cust_key,amount\nK1,10\n", table_columns={"records": ["cust_key", "amount"]})
+    right = _csv_binding(r_id, "cust_key,name\nK1,Alice\n", table_columns={"records": ["cust_key", "name"]})
+    return plan, left, right
+
+
+def test_bridge_debits_first_read_before_second_and_rejects_relabel():
+    plan, left, right = _budget_fixture()
+    limits_seen = []
+    adapters = [_BudgetAdapter(["cust_key", "amount"], [["K1", "10"]], limits_seen),
+                _BudgetAdapter(["cust_key", "name"], [["K1", "Alice"]], limits_seen)]
+    iterator = iter(adapters)
+    res = asyncio.run(execute_federation_with_adapters(plan, left, right, adapter_factory=lambda _: next(iterator)))
+    assert res.rows == (("10", "Alice"),)
+    assert limits_seen[0] == plan.limits.input_bytes_total
+    assert 0 < limits_seen[1] < limits_seen[0]
+    assert res.input_bytes_total <= plan.limits.input_bytes_total
+    assert res.peak_memory_bytes <= 32 * 1024 * 1024
+    assert all(a.closed for a in adapters)
+
+    for wrong in ("projection", "count"):
+        seen = []
+        adapters = [_BudgetAdapter(["cust_key", "amount"], [["K1", "10"]], seen,
+                                   bad_projection=wrong=="projection", bad_count=wrong=="count"),
+                    _BudgetAdapter(["cust_key", "name"], [["K1", "Alice"]], seen)]
+        iterator = iter(adapters)
+        with pytest.raises(FederationError):
+            asyncio.run(execute_federation_with_adapters(plan, left, right, adapter_factory=lambda _: next(iterator)))
+        assert len(seen) == 1
+        assert all(a.closed for a in adapters)
+
+
+def test_bridge_timeout_covers_connection_and_second_read():
+    plan, left, right = _budget_fixture(timeout_seconds=1)
+    adapters = [_BudgetAdapter(["cust_key", "amount"], [["K1", "10"]], [], delay=0.6),
+                _BudgetAdapter(["cust_key", "name"], [["K1", "Alice"]], [], delay=0.6)]
+    iterator = iter(adapters)
+    with pytest.raises(FederationTimeout):
+        asyncio.run(execute_federation_with_adapters(plan, left, right, adapter_factory=lambda _: next(iterator)))
+    assert all(a.closed for a in adapters)
+
+
+def test_bridge_rejects_combined_byte_and_buffer_memory_overflow():
+    plan, left, right = _budget_fixture(input_bytes_total=180)
+    seen = []
+    adapters = [_BudgetAdapter(["cust_key", "amount"], [["K1", "10"]], seen),
+                _BudgetAdapter(["cust_key", "name"], [["K1", "Alice"]], seen)]
+    iterator = iter(adapters)
+    with pytest.raises(FederationLimitExceeded):
+        asyncio.run(execute_federation_with_adapters(plan, left, right, adapter_factory=lambda _: next(iterator)))
+    assert all(a.closed for a in adapters)
+    plan, left, right = _budget_fixture()
+    iterator = iter(adapters)
+    with pytest.raises(FederationLimitExceeded):
+        asyncio.run(execute_federation_with_adapters(plan, left, right, memory_budget_bytes=32,
+                                                      adapter_factory=lambda _: next(iterator)))

@@ -17,7 +17,9 @@ Enforces:
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+import sys
+import time
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
@@ -38,6 +40,10 @@ from .codec import (
     FederationLimitExceeded,
     FederationTimeout,
     verify_declared_key_type,
+    encoded_header_bytes,
+    encoded_json_bytes,
+    estimate_row_memory_bytes,
+    validate_scalar_cell,
 )
 from .executor import FederationResult, SourceStream, execute_federation
 from .plan import FederationPlan, InvalidFederationPlan
@@ -63,8 +69,6 @@ def _check_cancel(cancel: Any | None) -> None:
 
 
 def _remaining_timeout(deadline: float) -> float:
-    import time
-
     rem = deadline - time.monotonic()
     if rem <= 0:
         raise FederationTimeout("Federation execution exceeded timeout_seconds.")
@@ -134,10 +138,11 @@ async def _read_policy_filtered_stream(
     projected_columns: tuple[str, ...],
     input_rows_limit: int,
     input_bytes_limit: int,
+    memory_budget_bytes: int,
     deadline: float,
     cancel: Any | None,
     adapter: Any,
-) -> SourceStream:
+) -> tuple[SourceStream, int, int]:
     _check_cancel(cancel)
     await adapter.connect(binding.lease)
     schema = await adapter.reflect_schema()
@@ -182,20 +187,50 @@ async def _read_policy_filtered_stream(
     )
     result: QueryResult = await adapter.execute_readonly(compiled_plan, limits, cancel=cancel)
 
-    # Check sentinel completeness: if adapter truncated OR returned row limit+1, fail closed.
-    is_truncated = bool(result.truncated) or (len(result.rows) > input_rows_limit)
-    col_types = tuple(result.column_types) if len(result.column_types) == len(ordered_cols) else tuple(
-        table_schema[c] for c in ordered_cols
-    )
+    # Reject malformed adapter metadata before relabeling any cell. Never
+    # substitute reflected types or silently accept a partial or reordered result.
+    if (type(result.truncated) is not bool or result.truncated
+            or type(result.row_count) is not int or result.row_count != len(result.rows)
+            or len(result.rows) > input_rows_limit):
+        raise FederationLimitExceeded("Source result is incomplete or exceeds row budget.")
+    if (tuple(result.columns) != ordered_cols or len(result.column_types) != len(ordered_cols)
+            or any(type(t) is not str for t in result.column_types)):
+        raise FederationInputError("Source result projection metadata mismatch.")
+    col_types = tuple(result.column_types)
+    verify_declared_key_type(col_types[0], expected_key_type)
+    if type(result.bytes_read) is not int or not 0 <= result.bytes_read <= input_bytes_limit:
+        raise FederationLimitExceeded("Source result byte accounting invalid.")
+
+    # Cap the materialized buffer before the next source read. The adapter
+    # already enforces raw caps as it reads; account canonical JSON and decoded
+    # row/container overhead here, reserving that memory for the join phase.
+    charged_bytes = encoded_header_bytes(ordered_cols, col_types)
+    charged_memory = sys.getsizeof(result.rows) + sys.getsizeof(ordered_cols) + sys.getsizeof(col_types)
+    rows = []
+    for row in result.rows:
+        _check_cancel(cancel)
+        _remaining_timeout(deadline)
+        if not isinstance(row, (list, tuple)) or len(row) != len(ordered_cols):
+            raise FederationInputError("Source result row shape mismatch.")
+        for cell in row:
+            validate_scalar_cell(cell)
+        charged_bytes += encoded_json_bytes(list(row)) + 1
+        charged_memory += estimate_row_memory_bytes(row) + sys.getsizeof(row)
+        if charged_bytes > input_bytes_limit or charged_memory > memory_budget_bytes:
+            raise FederationLimitExceeded("Source result exceeded remaining byte or memory budget.")
+        rows.append(tuple(row))
+    charged_memory += sys.getsizeof(rows) + sys.getsizeof(tuple(rows))
+    if charged_bytes > input_bytes_limit or charged_memory > memory_budget_bytes:
+        raise FederationLimitExceeded("Source result exceeded remaining byte or memory budget.")
     return SourceStream(
         database_id=expected_db_id,
         table=expected_table,
         columns=ordered_cols,
         column_types=col_types,
-        rows=tuple(tuple(row) for row in result.rows),
-        complete=not is_truncated,
-        truncated=is_truncated,
-    )
+        rows=tuple(rows),
+        complete=True,
+        truncated=False,
+    ), max(charged_bytes, result.bytes_read), charged_memory
 
 
 async def execute_federation_with_adapters(
@@ -208,8 +243,8 @@ async def execute_federation_with_adapters(
     adapter_factory: Callable[[AuthorizedSourceBinding], Any] = _default_adapter_factory,
 ) -> FederationResult:
     """Authorize both sources pre-connection, read policy-filtered streams, and join."""
-    import time
-
+    if type(memory_budget_bytes) is not int or not 1 <= memory_budget_bytes <= HARD_MEMORY_BYTES:
+        raise FederationLimitExceeded("Invalid memory budget.")
     if not isinstance(plan, FederationPlan):
         raise FederationInputError("Bridge requires a strictly parsed FederationPlan.")
     try:
@@ -236,6 +271,7 @@ async def execute_federation_with_adapters(
         projected_columns=right_proj_cols,
     )
 
+    started = time.perf_counter()
     deadline = time.monotonic() + plan.limits.timeout_seconds
     left_adapter = None
     right_adapter = None
@@ -243,39 +279,55 @@ async def execute_federation_with_adapters(
         left_adapter = adapter_factory(left_binding)
         right_adapter = adapter_factory(right_binding)
 
-        left_stream = await _read_policy_filtered_stream(
-            left_binding,
-            expected_db_id=plan.left.database_id,
-            expected_table=plan.left.table,
-            join_column=plan.join.left_column,
-            expected_key_type=plan.join.key_type,
-            projected_columns=left_proj_cols,
-            input_rows_limit=plan.limits.input_rows_per_source,
-            input_bytes_limit=plan.limits.input_bytes_total,
-            deadline=deadline,
-            cancel=cancel,
-            adapter=left_adapter,
-        )
-        right_stream = await _read_policy_filtered_stream(
-            right_binding,
-            expected_db_id=plan.right.database_id,
-            expected_table=plan.right.table,
-            join_column=plan.join.right_column,
-            expected_key_type=plan.join.key_type,
-            projected_columns=right_proj_cols,
-            input_rows_limit=plan.limits.input_rows_per_source,
-            input_bytes_limit=plan.limits.input_bytes_total,
-            deadline=deadline,
-            cancel=cancel,
-            adapter=right_adapter,
-        )
-        return await execute_federation(
-            plan,
-            left_stream,
-            right_stream,
-            cancel=cancel,
-            memory_budget_bytes=memory_budget_bytes,
-        )
+        async with asyncio.timeout(_remaining_timeout(deadline)):
+            left_stream, left_bytes, left_mem = await _read_policy_filtered_stream(
+                left_binding,
+                expected_db_id=plan.left.database_id,
+                expected_table=plan.left.table,
+                join_column=plan.join.left_column,
+                expected_key_type=plan.join.key_type,
+                projected_columns=left_proj_cols,
+                input_rows_limit=plan.limits.input_rows_per_source,
+                input_bytes_limit=plan.limits.input_bytes_total,
+                memory_budget_bytes=memory_budget_bytes,
+                deadline=deadline,
+                cancel=cancel,
+                adapter=left_adapter,
+            )
+            remaining_bytes = plan.limits.input_bytes_total - left_bytes
+            remaining_memory = memory_budget_bytes - left_mem
+            if remaining_bytes <= 0 or remaining_memory <= 0:
+                raise FederationLimitExceeded("Combined input budget exhausted before second source.")
+            right_stream, right_bytes, right_mem = await _read_policy_filtered_stream(
+                right_binding,
+                expected_db_id=plan.right.database_id,
+                expected_table=plan.right.table,
+                join_column=plan.join.right_column,
+                expected_key_type=plan.join.key_type,
+                projected_columns=right_proj_cols,
+                input_rows_limit=plan.limits.input_rows_per_source,
+                input_bytes_limit=remaining_bytes,
+                memory_budget_bytes=remaining_memory,
+                deadline=deadline,
+                cancel=cancel,
+                adapter=right_adapter,
+            )
+            join_memory = remaining_memory - right_mem
+            if join_memory <= 0:
+                raise FederationLimitExceeded("Combined input buffers exhausted attempt memory.")
+            joined = await execute_federation(
+                plan,
+                left_stream,
+                right_stream,
+                cancel=cancel,
+                memory_budget_bytes=join_memory,
+                attempt_deadline=deadline,
+            )
+            return replace(joined, input_bytes_total=max(joined.input_bytes_total, left_bytes + right_bytes),
+                           peak_memory_bytes=left_mem + right_mem + joined.peak_memory_bytes,
+                           elapsed_ms=round((time.perf_counter() - started) * 1000, 2))
+    except TimeoutError:
+        raise FederationTimeout("Federation execution exceeded timeout_seconds.") from None
     except FederationError:
         raise
     except Exception as error:
