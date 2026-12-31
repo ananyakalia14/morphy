@@ -151,8 +151,8 @@ async def prepare(source, sql):
 
 async def verify_job(config, job):
     """Re-read current policy, credentials and schema; never trust persisted SQL as compiled."""
-    if job.key_version != KEY_VERSION:
-        raise ValueError("Unknown job key version")
+    if getattr(job, "job_kind", "sql_v1") != "sql_v1" or job.key_version != KEY_VERSION:
+        raise ValueError("Unsupported SQL job kind or key version")
     envelope = unseal(config.encryption_key, job.org_id, job.database_id,
                       job.actor_id, job.request_ciphertext)
     source = await load_source(config, job.actor_id, job.database_id, job.org_id)
@@ -217,7 +217,7 @@ class WorkerReauthorizer:
         try:
             if os.getenv("MORPHY_JOBS_ENABLED") != "1" or os.getenv("VERCEL"):
                 raise ReauthorizationError("POLICY_DENIED")
-            if job.key_version != KEY_VERSION:
+            if getattr(job, "job_kind", "sql_v1") != "sql_v1" or job.key_version != KEY_VERSION:
                 raise ReauthorizationError("PLAN_STALE")
             envelope = unseal(self.config.encryption_key, job.org_id, job.database_id,
                               job.actor_id, job.request_ciphertext)

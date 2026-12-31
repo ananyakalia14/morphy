@@ -142,7 +142,7 @@ def test_registry_capabilities_truthful_and_protocol_conformance():
         assert caps[dialect].unavailable_reason is not None
         assert caps[dialect].supports_cancellation is False
 
-    assert caps["mongodb"].unavailable_reason == "requires_aggregation_policy_compiler"
+    assert caps["mongodb"].unavailable_reason == "requires_typed_api_and_worker_integration"
     assert caps["mysql"].supports_binary_equality is True
     assert caps["mariadb"].supports_binary_equality is True
 

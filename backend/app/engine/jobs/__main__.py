@@ -1,6 +1,7 @@
 """Production daemon entrypoint and readiness probe for MORPHY JobWorker (P4-07).
 
 Usage:
+  python -m app.engine.jobs --kind federation --healthcheck  # disposable staging only
   python -m app.engine.jobs --healthcheck
   python -m app.engine.jobs --once
   python -m app.engine.jobs --poll-interval 1.0 --heartbeat-interval 10.0
@@ -41,11 +42,15 @@ REQUIRED_RELATIONS = (
 )
 
 
-def load_worker_runtime_env(env: dict[str, str] | None = None) -> tuple[Settings, Path, bytes, str]:
+def load_worker_runtime_env(env: dict[str, str] | None = None, *, kind: str = "sql") -> tuple[Settings, Path, bytes, str]:
     """Validate worker feature flags, private storage volume, key, and control settings."""
     source = os.environ if env is None else env
     if source.get("VERCEL"):
         raise RuntimeError("Background job worker cannot run inside serverless Vercel.")
+    if kind not in {"sql", "federation"}:
+        raise ValueError("Unsupported worker kind.")
+    if kind == "federation" and source.get("MORPHY_FEDERATION_STAGING") != "1":
+        raise RuntimeError("Federation worker requires MORPHY_FEDERATION_STAGING=1 in disposable staging.")
     if source.get("MORPHY_JOBS_ENABLED") != "1":
         raise RuntimeError("Job worker is disabled (set MORPHY_JOBS_ENABLED=1).")
     if source.get("MORPHY_RESULTS_ENABLED") != "1":
@@ -96,10 +101,11 @@ async def check_readiness(
     *,
     env: dict[str, str] | None = None,
     connector: Callable[[str], Any] = _default_pg_connect,
+    kind: str = "sql",
 ) -> dict[str, Any]:
     """Verify worker configuration, writable private result root, and DB schema readiness."""
     try:
-        settings, root, _, _ = load_worker_runtime_env(env)
+        settings, root, _, _ = load_worker_runtime_env(env, kind=kind)
     except (RuntimeError, ValueError) as error:
         return {"ok": False, "reason": str(error)}
 
@@ -112,10 +118,20 @@ async def check_readiness(
     try:
         conn = await connector(settings.control_dsn)
         missing = []
-        for rel in REQUIRED_RELATIONS:
+        relations = REQUIRED_RELATIONS
+        if kind == "federation":
+            relations += ("morphy_private.job_sources", "morphy_private.federation_approvals",
+                          "morphy_private.federation_prepared_snapshots", "morphy_private.federation_source_grants")
+        for rel in relations:
             exists = await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", rel)
             if not exists:
                 missing.append(rel)
+        if kind == "federation":
+            for signature in ("morphy_private.claim_federation_job(uuid)",
+                              "morphy_private.consume_federation_approval(uuid,uuid,text,uuid)",
+                              "morphy_private.check_federation_enqueue_complete()"):
+                if not await conn.fetchval("SELECT to_regprocedure($1) IS NOT NULL", signature):
+                    missing.append(signature)
         if missing:
             return {"ok": False, "reason": "Missing required migrations.", "missing": missing}
         return {"ok": True, "storage_writable": True, "database_ready": True}
@@ -132,17 +148,27 @@ async def run_worker(
     once: bool = False,
     poll_interval_s: float = DEFAULT_POLL_INTERVAL_S,
     heartbeat_interval_s: float = DEFAULT_HEARTBEAT_INTERVAL_S,
+    kind: str = "sql",
 ) -> int:
-    settings, root, key, key_version = load_worker_runtime_env()
+    settings, root, key, key_version = load_worker_runtime_env(kind=kind)
+    if kind == "federation":
+        readiness = await check_readiness(kind=kind)
+        if not readiness["ok"]:
+            raise RuntimeError("Federation staging worker readiness check failed.")
     store = LocalEncryptedStore(root, key, key_version=key_version)
-    reauthorizer = WorkerReauthorizer(settings)
-    worker = JobWorker(
-        settings.control_dsn,
-        store,
-        reauthorizer=reauthorizer,
-        poll_interval_s=poll_interval_s,
-        heartbeat_interval_s=heartbeat_interval_s,
-    )
+    if kind == "federation":
+        from ..federation.worker import FederationJobWorker
+        worker = FederationJobWorker(settings,store,poll_interval_s=poll_interval_s,
+                                     heartbeat_interval_s=heartbeat_interval_s)
+    else:
+        reauthorizer = WorkerReauthorizer(settings)
+        worker = JobWorker(
+            settings.control_dsn,
+            store,
+            reauthorizer=reauthorizer,
+            poll_interval_s=poll_interval_s,
+            heartbeat_interval_s=heartbeat_interval_s,
+        )
 
     if once:
         await worker.reclaim_expired()
@@ -179,6 +205,8 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--healthcheck", action="store_true", help="Verify readiness and exit.")
     mode.add_argument("--once", action="store_true", help="Reclaim expired leases, process one job, and exit.")
+    parser.add_argument("--kind", choices=("sql", "federation"), default="sql",
+                        help="Federation is available only with explicit disposable staging opt-in.")
     parser.add_argument("--poll-interval", type=float, default=DEFAULT_POLL_INTERVAL_S)
     parser.add_argument("--heartbeat-interval", type=float, default=DEFAULT_HEARTBEAT_INTERVAL_S)
     parser.add_argument("--log-level", default=os.getenv("MORPHY_LOG_LEVEL", "INFO"))
@@ -187,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
     configure_worker_logging(args.log_level)
 
     if args.healthcheck:
-        status = asyncio.run(check_readiness())
+        status = asyncio.run(check_readiness(kind=args.kind))
         print(json.dumps(status, separators=(",", ":")))
         return 0 if status["ok"] else 1
 
@@ -197,6 +225,7 @@ def main(argv: list[str] | None = None) -> int:
                 once=args.once,
                 poll_interval_s=args.poll_interval,
                 heartbeat_interval_s=args.heartbeat_interval,
+                kind=args.kind,
             )
         )
     except (RuntimeError, ValueError) as error:
