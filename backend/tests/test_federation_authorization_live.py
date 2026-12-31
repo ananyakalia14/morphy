@@ -48,6 +48,7 @@ def test_prepare_and_reauthorize_two_csv_sources(monkeypatch,tmp_path):
         dsn = os.environ["MORPHY_INTEGRATION_DSN"]
         cfg = SimpleNamespace(control_dsn=dsn, encryption_key=os.urandom(32), target_hosts=frozenset())
         actor = uuid4()
+        successor = uuid4()
         org = None
         admin = await asyncpg.connect(dsn)
         try:
@@ -291,10 +292,27 @@ def test_prepare_and_reauthorize_two_csv_sources(monkeypatch,tmp_path):
                 await submit_prepared(cfg,org,actor,approved.approval_id,"fed-test-key")
             with pytest.raises(FederationAuthorizationDenied):
                 await execute_claimed_attempt(cfg,jid,org,worker,1)
+
+            # Membership/approval removal must invalidate the typed job and
+            # queue its published artifact for the existing durable retention.
+            async with admin.transaction():
+                await admin.execute("INSERT INTO auth.users(id) VALUES($1)",successor)
+                await admin.execute("INSERT INTO public.profiles(id,username,display_name) VALUES($1,$2,'Successor fixture')",
+                                    successor,"fnext_"+successor.hex[:12])
+                await admin.execute("INSERT INTO public.memberships(org_id,user_id,role_id) VALUES($1,$2,$3)",
+                                    org,successor,role)
+                await admin.execute("UPDATE public.organizations SET owner_id=$1 WHERE id=$2",successor,org)
+                await admin.execute("DELETE FROM public.memberships WHERE org_id=$1 AND user_id=$2",org,actor)
+            assert not await admin.fetchval("SELECT 1 FROM morphy_private.query_jobs WHERE id=$1",second["id"])
+            assert not await admin.fetchval("SELECT 1 FROM morphy_private.query_jobs WHERE id=$1",jid)
+            assert not await admin.fetchval("SELECT 1 FROM morphy_private.federation_prepared_snapshots WHERE approval_id=$1",
+                                            another.approval_id)
+            assert await admin.fetchval("SELECT 1 FROM morphy_private.result_cleanup_queue WHERE object_key=$1",
+                                        result["object_key"])
         finally:
             if org is not None:
                 await admin.execute("DELETE FROM public.organizations WHERE id=$1", org)
-            await admin.execute("DELETE FROM auth.users WHERE id=$1", actor)
+            await admin.execute("DELETE FROM auth.users WHERE id=ANY($1::uuid[])",[actor,successor])
             await admin.close()
 
     asyncio.run(scenario())
