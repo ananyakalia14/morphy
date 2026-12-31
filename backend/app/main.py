@@ -26,6 +26,8 @@ from .engine.jobs_api import router as jobs_router
 app.include_router(jobs_router)
 from .engine.result_api import router as results_router
 app.include_router(results_router)
+from .engine.federation.api import router as federation_router
+app.include_router(federation_router)
 log = logging.getLogger("morphy")
 SCHEMA = {
     "orders": {"id": "INT", "customer_id": "INT", "product": "TEXT",

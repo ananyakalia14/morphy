@@ -16,6 +16,9 @@ from app.engine.federation.attempt import execute_claimed_attempt
 from app.engine.federation.worker import FederationJobWorker
 from app.engine.results import LocalEncryptedStore,build_result_aad
 import json
+import httpx
+from app.main import app
+from app.engine import api,result_api
 from app.engine.federation.bridge import execute_federation_with_adapters
 from app.engine.federation.codec import FederationInputError
 from dataclasses import replace
@@ -38,6 +41,8 @@ def test_prepare_and_reauthorize_two_csv_sources(monkeypatch,tmp_path):
     monkeypatch.setenv("MORPHY_FEDERATION_STAGING", "1")
     monkeypatch.delenv("VERCEL", raising=False)
     monkeypatch.delenv("MORPHY_QUOTAS_ENABLED", raising=False)
+    monkeypatch.setenv("MORPHY_JOBS_ENABLED","1")
+    monkeypatch.setenv("MORPHY_RESULTS_ENABLED","1")
 
     async def scenario():
         dsn = os.environ["MORPHY_INTEGRATION_DSN"]
@@ -181,6 +186,36 @@ def test_prepare_and_reauthorize_two_csv_sources(monkeypatch,tmp_path):
             assert await admin.fetchval("SELECT state FROM morphy_private.result_artifact_reservations WHERE object_key=$1",
                                          result["object_key"])=="PUBLISHED"
             assert (await typed_worker.process_one()).status=="idle"
+            # The independent API exposes only sanitized typed status/results
+            # and on-demand exports, never via the legacy SQL endpoints.
+            old_overrides=dict(app.dependency_overrides)
+            try:
+                app.dependency_overrides[api.settings]=lambda:cfg
+                app.dependency_overrides[api.identity]=lambda:actor
+                monkeypatch.setattr(result_api,"storage",lambda:storage)
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://fixture") as client:
+                    path=f"/api/v2/federation/jobs/{second['id']}"
+                    params={"org_id":str(org)}
+                    status=await client.get(path,params=params)
+                    assert status.status_code==200 and status.json()["state"]=="SUCCEEDED"
+                    assert "request_ciphertext" not in status.json()
+                    result_response=await client.get(path+"/results",params=params)
+                    assert result_response.status_code==200 and result_response.json()["rows"]==[["10","Alice"]]
+                    assert "no-store" in result_response.headers["cache-control"]
+                    exported=await client.get(path+"/export",params={**params,"format":"csv"})
+                    assert exported.status_code==200 and "Alice" in exported.text
+                    legacy=await client.get(f"/api/v2/jobs/{second['id']}",params=params)
+                    assert legacy.status_code==404
+                    app.dependency_overrides[api.identity]=lambda:uuid4()
+                    assert (await client.get(path+"/results",params=params)).status_code==404
+                    app.dependency_overrides[api.identity]=lambda:actor
+                    # Confirmation cannot be omitted or false.
+                    denied_confirmation=await client.post(f"/api/v2/federation/preparations/{another.approval_id}/approve",
+                                                          json={"org_id":str(org),"confirm":False})
+                    assert denied_confirmation.status_code==422
+            finally:
+                app.dependency_overrides.clear()
+                app.dependency_overrides.update(old_overrides)
 
             # Requeue the manually claimed fixture for a real lease-epoch 2.
             # Revoke the right grant after upload but before publication;
@@ -202,6 +237,17 @@ def test_prepare_and_reauthorize_two_csv_sources(monkeypatch,tmp_path):
             assert denied.job_id==jid and denied.status=="failed" and denied.error_code=="POLICY_DENIED"
             assert not await admin.fetchval("SELECT 1 FROM morphy_private.result_manifests WHERE job_id=$1",jid)
             assert not await revoking.exists(revoking.uploaded)
+            # Revocation also denies reading the previously successful artifact.
+            old_overrides=dict(app.dependency_overrides)
+            try:
+                app.dependency_overrides[api.settings]=lambda:cfg
+                app.dependency_overrides[api.identity]=lambda:actor
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://fixture") as client:
+                    assert (await client.get(f"/api/v2/federation/jobs/{second['id']}/results",
+                                             params={"org_id":str(org)})).status_code==404
+            finally:
+                app.dependency_overrides.clear()
+                app.dependency_overrides.update(old_overrides)
 
             def must_not_connect(_):
                 raise AssertionError("Denied authorization must not construct an adapter")
