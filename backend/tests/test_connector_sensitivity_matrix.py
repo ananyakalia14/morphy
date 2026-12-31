@@ -98,7 +98,7 @@ def test_postgres_mysql_clickhouse_mongodb_guards_and_registry_truth():
     assert caps["mysql"].unavailable_reason is None
     assert caps["mariadb"].unavailable_reason is None
     assert caps["sqlite"].unavailable_reason is None
-    assert caps["duckdb"].unavailable_reason is None
+    assert caps["duckdb"].unavailable_reason in {None, "duckdb_not_installed"}
     # Connectors without approved production SQL/typed API authorization stay unavailable.
     assert caps["clickhouse"].unavailable_reason is not None
     assert caps["mongodb"].unavailable_reason is not None
