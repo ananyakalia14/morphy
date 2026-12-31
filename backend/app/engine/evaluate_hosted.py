@@ -1,5 +1,6 @@
 """Opt-in free hosted inference evaluation on BUILT-IN synthetic cases only."""
 import argparse
+from dataclasses import asdict
 import asyncio
 import json
 import os
@@ -16,13 +17,14 @@ async def run(provider_name,model,per_category,request_limit,output):
         raise ValueError("Request cap must be 1..50.")
     if output.exists():
         raise ValueError("Choose a new benchmark output path.")
-    provider=RequestBudget(create_benchmark_provider(provider_name,model),request_limit)
+    receipts=[]
+    provider=RequestBudget(create_benchmark_provider(provider_name,model,receipt_sink=lambda receipt: receipts.append(asdict(receipt))),request_limit)
     os.environ.update(MORPHY_EMBEDDINGS="off",MORPHY_RERANKER_ENABLED="0",
                       MORPHY_REDIS_SEMANTIC="0",HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1")
     selected=stratified(per_category)
     report={"fixture":VERSION,"provider":provider.name,"synthetic_only":True,
             "request_cap":request_limit,"case_ids":[c.id for c in selected],"complete":False,
-            "records":[],"summary":summary([]),"requests_attempted":0}
+            "records":[],"summary":summary([]),"requests_attempted":0,"privacy_events":receipts}
     checkpoint(output,report)
     conn,schema,policy,edges=fixture()
     try:

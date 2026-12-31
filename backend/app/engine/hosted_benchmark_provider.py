@@ -6,7 +6,7 @@ fixed, keys never appear in repr/errors, and no automatic retry/fallback.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass,field
+from dataclasses import dataclass,field,replace
 import json
 import os
 import re
@@ -14,6 +14,7 @@ import re
 import httpx
 
 from .model_provider import MAX_RESPONSE_CHARS,ProviderUnavailable
+from .privacy_egress import EgressBlocked,prepare_egress
 
 _MAX_WIRE_BYTES=512_000
 _MAX_PROMPT_BYTES=48_000
@@ -28,6 +29,7 @@ class HostedBenchmarkProvider:
     endpoint:str
     token:str=field(repr=False)
     timeout_seconds:float=45.0
+    receipt_sink:object=field(default=None,repr=False,compare=False)
 
     @property
     def name(self):
@@ -50,6 +52,12 @@ class HostedBenchmarkProvider:
                 raise ValueError
             payload={"model":self.model,"messages":messages,"stream":False,
                      "temperature":0,"max_tokens":1500}
+            try:
+                prepared=prepare_egress(payload)
+            except EgressBlocked as blocked:
+                if self.receipt_sink is not None:
+                    self.receipt_sink(blocked.receipt)
+                raise
             # JSON-only prompt + strict draft parser is shared across all models;
             # provider-specific JSON mode is not assumed to be supported.
             async with asyncio.timeout(self.timeout_seconds):
@@ -57,8 +65,13 @@ class HostedBenchmarkProvider:
                     timeout=httpx.Timeout(self.timeout_seconds,connect=5),
                     trust_env=False,follow_redirects=False,
                 ) as client:
-                    async with client.stream("POST",self.endpoint,json=payload,
-                        headers={"Authorization":f"Bearer {self.token}","Accept":"application/json"}) as response:
+                    if self.receipt_sink is not None:
+                        self.receipt_sink(replace(prepared.receipt,status="dispatch_attempted"))
+                    async with client.stream("POST",self.endpoint,content=prepared.body,
+                        headers={"Authorization":f"Bearer {self.token}","Accept":"application/json",
+                                 "Content-Type":"application/json"}) as response:
+                        if self.receipt_sink is not None:
+                            self.receipt_sink(replace(prepared.receipt,status="http_response_received"))
                         response.raise_for_status()
                         data=bytearray()
                         async for chunk in response.aiter_bytes():
@@ -95,7 +108,7 @@ def _guard():
         raise ProviderUnavailable("Confirm free account and disabled billing before benchmarking.")
 
 
-def create_benchmark_provider(provider,model):
+def create_benchmark_provider(provider,model,*,receipt_sink=None):
     _guard()
     try:
         endpoint=_endpoint(provider,model)
@@ -104,7 +117,7 @@ def create_benchmark_provider(provider,model):
         token=os.getenv(env_key,"")
         if not token or len(token)>4096 or not token.isascii() or any(ord(c)<=32 or ord(c)>126 for c in token):
             raise ValueError
-        return HostedBenchmarkProvider(provider,model,endpoint,token)
+        return HostedBenchmarkProvider(provider,model,endpoint,token,receipt_sink=receipt_sink)
     except (ValueError,KeyError,TypeError):
         raise ProviderUnavailable("Hosted benchmark configuration unavailable.") from None
 

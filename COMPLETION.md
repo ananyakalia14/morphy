@@ -42,3 +42,7 @@
 - Configure production inference, optional Parquet and Redis services. Add key rotation, monitoring and recovery validation.
 
 The supported live PostgreSQL query subset is SELECTs, joins, aggregates, non-recursive CTEs, nested queries and set operations using a limited function set and public base tables. CSV import creates a records table with TEXT fields. The graph retriever uses authorized foreign keys and bounded anchors. Benchmark leaderboard and latency targets remain unmeasured.
+
+## Privacy-first egress alpha (draft)
+
+- Local pattern-based outbound blocking and runtime receipt metadata at the synthetic hosted benchmark boundary. No live workspace egress enabled; see [privacy egress contract](docs/contracts/privacy-egress-alpha.md).
