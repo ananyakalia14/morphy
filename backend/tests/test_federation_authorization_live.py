@@ -291,6 +291,16 @@ def test_prepare_and_reauthorize_two_csv_sources(monkeypatch,tmp_path):
                 await submit_prepared(cfg,org,actor,approved.approval_id,"fed-test-key")
             with pytest.raises(FederationAuthorizationDenied):
                 await execute_claimed_attempt(cfg,jid,org,worker,1)
+
+            # Membership/approval removal must invalidate the typed job and
+            # queue its published artifact for the existing durable retention.
+            await admin.execute("DELETE FROM public.memberships WHERE org_id=$1 AND user_id=$2",org,actor)
+            assert not await admin.fetchval("SELECT 1 FROM morphy_private.query_jobs WHERE id=$1",second["id"])
+            assert not await admin.fetchval("SELECT 1 FROM morphy_private.query_jobs WHERE id=$1",jid)
+            assert not await admin.fetchval("SELECT 1 FROM morphy_private.federation_prepared_snapshots WHERE approval_id=$1",
+                                            another.approval_id)
+            assert await admin.fetchval("SELECT 1 FROM morphy_private.result_cleanup_queue WHERE object_key=$1",
+                                        result["object_key"])
         finally:
             if org is not None:
                 await admin.execute("DELETE FROM public.organizations WHERE id=$1", org)
