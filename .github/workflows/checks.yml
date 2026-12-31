@@ -37,7 +37,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install -r backend/requirements-parquet.txt pytest
+      - run: python -m pip install -r backend/requirements-parquet.txt -r backend/requirements-mcp.txt pytest
       - run: python -m pytest tests -q
         working-directory: backend
       - run: python -m pip install -e ./cli
