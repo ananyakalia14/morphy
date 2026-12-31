@@ -2,7 +2,7 @@
 import asyncio
 import os
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID,uuid4
 
 import asyncpg
 import pytest
@@ -100,7 +100,18 @@ def test_prepare_and_reauthorize_two_csv_sources(monkeypatch,tmp_path):
             )
             assert b"cust_key" not in payload
             # Copy a valid ciphertext to another approval. Associated data must reject it.
-            another = await prepare_for_approval(cfg,org,actor,plan)
+            old_overrides=dict(app.dependency_overrides)
+            try:
+                app.dependency_overrides[api.settings]=lambda:cfg
+                app.dependency_overrides[api.identity]=lambda:actor
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://fixture") as client:
+                    prepared_response=await client.post("/api/v2/federation/preparations",
+                                                        json={"org_id":str(org),"plan":plan.to_wire()})
+                    assert prepared_response.status_code==201 and not prepared_response.json()["approved"]
+                    another=SimpleNamespace(approval_id=UUID(prepared_response.json()["approval_id"]))
+            finally:
+                app.dependency_overrides.clear()
+                app.dependency_overrides.update(old_overrides)
             original = await admin.fetchval(
                 "SELECT ciphertext FROM morphy_private.federation_prepared_snapshots WHERE approval_id=$1",
                 another.approval_id,
@@ -170,8 +181,21 @@ def test_prepare_and_reauthorize_two_csv_sources(monkeypatch,tmp_path):
 
             # Exercise real typed claim, heartbeat, encrypted reservation and
             # publication. Legacy SQL claim remains isolated.
-            await approve_prepared(cfg,org,actor,another.approval_id)
-            second=await submit_prepared(cfg,org,actor,another.approval_id,"fed-second-key")
+            old_overrides=dict(app.dependency_overrides)
+            try:
+                app.dependency_overrides[api.settings]=lambda:cfg
+                app.dependency_overrides[api.identity]=lambda:actor
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://fixture") as client:
+                    base_path=f"/api/v2/federation/preparations/{another.approval_id}"
+                    confirmed=await client.post(base_path+"/approve",json={"org_id":str(org),"confirm":True})
+                    assert confirmed.status_code==200 and confirmed.json()["approved"]
+                    submitted=await client.post(base_path+"/submit",json={"org_id":str(org)},
+                                                headers={"Idempotency-Key":"fed-second-key"})
+                    assert submitted.status_code==202
+                    second={**submitted.json(),"id":UUID(submitted.json()["id"])}
+            finally:
+                app.dependency_overrides.clear()
+                app.dependency_overrides.update(old_overrides)
             storage=LocalEncryptedStore(tmp_path,os.urandom(32),key_version="fixture-v1")
             typed_worker=FederationJobWorker(cfg,storage,heartbeat_interval_s=0.05)
             outcome=await typed_worker.process_one()
