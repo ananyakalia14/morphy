@@ -11,6 +11,8 @@ from app.engine.federation.authorization import (
     FederationAuthorizationDenied, approve_prepared, authorize_attempt, prepare_for_approval, prepared_preview,
 )
 from app.engine.federation.plan import parse_plan
+from app.engine.federation.submission import submit_prepared
+from fastapi import HTTPException
 from app.engine.security import encrypt_uri
 
 
@@ -101,6 +103,26 @@ def test_prepare_and_reauthorize_two_csv_sources(monkeypatch):
             assert result == {"approval_id":str(approved.approval_id),"approved":True}
             with pytest.raises(FederationAuthorizationDenied):
                 await approve_prepared(cfg,org,actor,approved.approval_id)
+            # Unapproved snapshot cannot enqueue. Both simultaneous identical
+            # submissions return the same durable job, with one approval consumed.
+            with pytest.raises(FederationAuthorizationDenied):
+                await submit_prepared(cfg,org,actor,another.approval_id,"fed-other-key")
+            one,two = await asyncio.gather(
+                submit_prepared(cfg,org,actor,approved.approval_id,"fed-test-key"),
+                submit_prepared(cfg,org,actor,approved.approval_id,"fed-test-key"),
+            )
+            assert one == two and one["job_kind"]=="federation_v1" and one["state"]=="QUEUED"
+            jid=one["id"]
+            assert await admin.fetchval("SELECT count(*) FROM morphy_private.job_sources WHERE job_id=$1",jid)==2
+            assert await admin.fetchval("SELECT consumed_job_id FROM morphy_private.federation_approvals WHERE id=$1",
+                                         approved.approval_id)==jid
+            assert not await admin.fetch("SELECT * FROM morphy_private.claim_query_job($1)",uuid4())
+            with pytest.raises(FederationAuthorizationDenied):
+                await submit_prepared(cfg,org,actor,approved.approval_id,"fed-new-key")
+            with pytest.raises(HTTPException) as conflict:
+                await submit_prepared(cfg,org,actor,another.approval_id,"fed-test-key")
+            assert conflict.value.status_code==409
+            assert await admin.fetchval("SELECT count(*) FROM morphy_private.query_jobs WHERE org_id=$1",org)==1
             authorized = await authorize_attempt(cfg, org, actor, approved.snapshot)
             assert authorized.snapshot.snapshot_digest() == approved.snapshot.snapshot_digest()
             assert authorized.left.lease.database_id == left and authorized.right.lease.database_id == right
@@ -123,6 +145,8 @@ def test_prepare_and_reauthorize_two_csv_sources(monkeypatch):
                 await prepare_for_approval(cfg, org, actor, plan, adapter_factory=must_not_connect)
             with pytest.raises(FederationAuthorizationDenied):
                 await approve_prepared(cfg,org,actor,another.approval_id)
+            with pytest.raises(FederationAuthorizationDenied):
+                await submit_prepared(cfg,org,actor,approved.approval_id,"fed-test-key")
         finally:
             if org is not None:
                 await admin.execute("DELETE FROM public.organizations WHERE id=$1", org)
