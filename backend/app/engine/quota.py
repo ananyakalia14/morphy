@@ -13,6 +13,20 @@ async def enforce(config, org_id, actor_id, operation):
     """Charge one authorized request; never fall back to a per-process limiter."""
     if not enabled():
         return
+    await _enforce(config, org_id, actor_id, operation)
+
+
+FEDERATION_OPERATIONS = frozenset({"federation_prepare", "federation_attempt", "federation_approval", "federation_submit"})
+
+
+async def enforce_federation(config, org_id, actor_id, operation):
+    """Mandatory durable quota for typed federation, even if legacy quotas are off."""
+    if operation not in FEDERATION_OPERATIONS:
+        raise ValueError("Invalid federation quota operation")
+    await _enforce(config, org_id, actor_id, operation)
+
+
+async def _enforce(config, org_id, actor_id, operation):
     # Import here to avoid the api -> quota -> api dependency cycle.
     from .api import control
     try:
