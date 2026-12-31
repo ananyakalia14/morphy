@@ -1,0 +1,80 @@
+"""Disposable staging-only provider configuration; no provider network calls."""
+import asyncio
+import os
+from types import SimpleNamespace
+from uuid import uuid4
+
+import asyncpg
+import httpx
+import pytest
+
+from app.main import app
+from app.engine import api
+from app.engine.provider_settings import KEY_VERSION,open_key,seal_key
+
+
+def test_key_bound_to_workspace_provider_and_model():
+    master=os.urandom(32)
+    org=uuid4()
+    sealed=seal_key(master,org,"groq","openai/gpt-oss-20b",None,"fixture-key")
+    assert open_key(master,org,"groq","openai/gpt-oss-20b",None,sealed,KEY_VERSION)=="fixture-key"
+    assert b"fixture-key" not in sealed
+    for candidate,model in [(uuid4(),"openai/gpt-oss-20b"),(org,"changed")]:
+        with pytest.raises(ValueError):
+            open_key(master,candidate,"groq",model,None,sealed,KEY_VERSION)
+
+
+@pytest.mark.skipif(not os.getenv("MORPHY_INTEGRATION_DSN"),reason="Disposable migrated control database required")
+def test_workspace_admin_byok_storage_and_removal(monkeypatch):
+    monkeypatch.delenv("VERCEL",raising=False)
+    monkeypatch.setenv("MORPHY_PROVIDER_CONFIG_STAGING","1")
+    async def scenario():
+        actor,outsider=uuid4(),uuid4()
+        config=SimpleNamespace(control_dsn=os.environ["MORPHY_INTEGRATION_DSN"],encryption_key=os.urandom(32))
+        conn=await asyncpg.connect(config.control_dsn)
+        org=None
+        old=dict(app.dependency_overrides)
+        try:
+            async with conn.transaction():
+                for member in (actor,outsider):
+                    await conn.execute("INSERT INTO auth.users(id) VALUES($1)",member)
+                    await conn.execute("INSERT INTO public.profiles(id,username,display_name) VALUES($1,$2,'BYOK fixture')",
+                                       member,"byok_"+member.hex[:12])
+                await conn.execute("SELECT set_config('request.jwt.claim.sub',$1,true)",str(actor))
+                org=await conn.fetchval("SELECT public.create_workspace('BYOK fixture')")
+            app.dependency_overrides[api.settings]=lambda:config
+            app.dependency_overrides[api.identity]=lambda:actor
+            path=f"/api/v2/ai/workspaces/{org}/provider"
+            body={"provider":"groq","model":"openai/gpt-oss-20b","api_key":"synthetic-provider-key",
+                  "free_account_confirmed":True}
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://fixture") as client:
+                assert (await client.get(path)).json()=={"configured":False,"inference_enabled":False}
+                result=await client.put(path,json=body)
+                assert result.status_code==200 and result.json()["status"]=="STORED_UNVERIFIED"
+                assert "synthetic-provider-key" not in result.text
+                assert result.json()["inference_enabled"] is False
+                encrypted=await conn.fetchval("SELECT encrypted_key FROM morphy_private.workspace_ai_provider WHERE org_id=$1",org)
+                assert b"synthetic-provider-key" not in encrypted
+                assert open_key(config.encryption_key,org,"groq",body["model"],None,encrypted,KEY_VERSION)==body["api_key"]
+                result=await client.put(path,json={**body,"api_key":"rotated-fixture-key"})
+                assert result.json()["revision"]==2
+                assert (await client.put(path,json={**body,"free_account_confirmed":False})).status_code==422
+                assert (await client.put(path,json={**body,"provider":"openrouter","model":"vendor/paid"})).status_code==422
+                app.dependency_overrides[api.identity]=lambda:outsider
+                for method in ("GET","PUT","DELETE"):
+                    denied=await client.request(method,path,**({"json":body} if method=="PUT" else {}))
+                    assert denied.status_code==404
+                app.dependency_overrides[api.identity]=lambda:actor
+                assert (await client.delete(path)).json()=={"configured":False,"inference_enabled":False}
+                assert not await conn.fetchval("SELECT 1 FROM morphy_private.workspace_ai_provider WHERE org_id=$1",org)
+                monkeypatch.delenv("MORPHY_PROVIDER_CONFIG_STAGING",raising=False)
+                assert (await client.get(path)).status_code==503
+            assert not await conn.fetchval("SELECT has_table_privilege('authenticated','morphy_private.workspace_ai_provider','SELECT')")
+        finally:
+            app.dependency_overrides.clear()
+            app.dependency_overrides.update(old)
+            if org:
+                await conn.execute("DELETE FROM public.organizations WHERE id=$1",org)
+            await conn.execute("DELETE FROM auth.users WHERE id=ANY($1::uuid[])",[actor,outsider])
+            await conn.close()
+    asyncio.run(scenario())
