@@ -142,6 +142,7 @@ async def _read_policy_filtered_stream(
     deadline: float,
     cancel: Any | None,
     adapter: Any,
+    expected_source=None,
 ) -> tuple[SourceStream, int, int]:
     _check_cancel(cancel)
     await adapter.connect(binding.lease)
@@ -169,11 +170,28 @@ async def _read_policy_filtered_stream(
     except (PermissionError, ValueError):
         raise FederationInputError("Source policy denied or invalidated federation query.") from None
 
-    compiled_plan = create_compiled_plan(
-        binding.lease,
-        compiled_sql,
-        sql_dialect=binding.lease.dialect,
-    )
+    if expected_source is not None:
+        # Local import avoids bringing control-plane API dependencies into
+        # fixture-only bridge imports.
+        from .. import job_auth
+        policy_version = job_auth.policy_digest(binding.policy)
+        schema_version = job_auth.digest(schema)
+        if (expected_source.database_id != expected_db_id or
+            expected_source.dialect != binding.lease.dialect or
+            expected_source.schema != binding.lease.source_schema or
+            expected_source.policy_digest != policy_version or
+            expected_source.schema_digest != schema_version):
+            raise FederationInputError("Approved source snapshot changed.")
+        compiled_plan = create_compiled_plan(
+            binding.lease, compiled_sql, sql_dialect=binding.lease.dialect,
+            policy_version=policy_version, schema_version=schema_version,
+        )
+        if compiled_plan.plan_hash != expected_source.compiled_plan_hash:
+            raise FederationInputError("Approved compiled plan changed.")
+    else:
+        compiled_plan = create_compiled_plan(
+            binding.lease, compiled_sql, sql_dialect=binding.lease.dialect,
+        )
     await adapter.validate_plan(compiled_plan)
 
     rem = _remaining_timeout(deadline)
@@ -241,6 +259,8 @@ async def execute_federation_with_adapters(
     cancel: Any | None = None,
     memory_budget_bytes: int = HARD_MEMORY_BYTES,
     adapter_factory: Callable[[AuthorizedSourceBinding], Any] = _default_adapter_factory,
+    expected_snapshot=None,
+    attempt_deadline: float | None = None,
 ) -> FederationResult:
     """Authorize both sources pre-connection, read policy-filtered streams, and join."""
     if type(memory_budget_bytes) is not int or not 1 <= memory_budget_bytes <= HARD_MEMORY_BYTES:
@@ -273,6 +293,15 @@ async def execute_federation_with_adapters(
 
     started = time.perf_counter()
     deadline = time.monotonic() + plan.limits.timeout_seconds
+    if attempt_deadline is not None:
+        deadline = min(deadline, attempt_deadline)
+    if expected_snapshot is not None:
+        from .envelope import FederationSnapshot, parse_snapshot
+        if type(expected_snapshot) is not FederationSnapshot:
+            raise FederationInputError("Invalid approved snapshot.")
+        expected_snapshot = parse_snapshot(expected_snapshot.to_wire())
+        if expected_snapshot.plan.structural_digest() != plan.structural_digest():
+            raise FederationInputError("Approved logical plan changed.")
     left_adapter = None
     right_adapter = None
     try:
@@ -293,6 +322,7 @@ async def execute_federation_with_adapters(
                 deadline=deadline,
                 cancel=cancel,
                 adapter=left_adapter,
+                expected_source=expected_snapshot.sources[0] if expected_snapshot else None,
             )
             remaining_bytes = plan.limits.input_bytes_total - left_bytes
             remaining_memory = memory_budget_bytes - left_mem
@@ -311,6 +341,7 @@ async def execute_federation_with_adapters(
                 deadline=deadline,
                 cancel=cancel,
                 adapter=right_adapter,
+                expected_source=expected_snapshot.sources[1] if expected_snapshot else None,
             )
             join_memory = remaining_memory - right_mem
             if join_memory <= 0:
