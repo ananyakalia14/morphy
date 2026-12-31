@@ -15,6 +15,7 @@ Pipeline verified:
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 import base64
 import csv
 import hashlib
@@ -101,6 +102,42 @@ def test_local_encrypted_store_immutable_no_overwrite_and_retention_compat(tmp_p
         await store.delete(key)
 
     asyncio.run(check())
+
+
+@contextmanager
+def _cli_over_asgi(client):
+    """Use the real CLI HTTP client, with only network transport replaced.
+
+    The backend runs its real routes, DB policy, worker and encrypted result
+    storage. Identity is synthetic as in the surrounding fixture. No network
+    or production credentials are used.
+    """
+    if os.getenv("MORPHY_TEST_CLI_E2E") != "1":
+        yield None
+        return
+
+    import httpx
+    from morphy_cli.client import MorphyClient
+
+    def route(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "127.0.0.1"
+        assert request.headers["Authorization"] == "Bearer cli-fixture-token"
+        return client.request(
+            request.method,
+            request.url.raw_path.decode("ascii"),
+            headers=request.headers,
+            content=request.content,
+        )
+
+    cli = MorphyClient("http://127.0.0.1:8000", token="cli-fixture-token")
+    cli._http.close()
+    cli._http = httpx.Client(
+        base_url=cli.base_url, transport=httpx.MockTransport(route), follow_redirects=False
+    )
+    try:
+        yield cli
+    finally:
+        cli.close()
 
 
 class _ControllableStore:
@@ -243,7 +280,7 @@ def test_full_e2e_http_worker_reservation_export_retention(tmp_path, monkeypatch
     }
 
     try:
-        with TestClient(app) as client:
+        with TestClient(app) as client, _cli_over_asgi(client) as cli:
             # 1) Submit job via HTTP + verify idempotency and conflict.
             r = client.post("/api/v2/jobs", json=req_body, headers={"Idempotency-Key": "full-e2e-1"})
             assert r.status_code == 202, r.text
@@ -258,6 +295,17 @@ def test_full_e2e_http_worker_reservation_export_retention(tmp_path, monkeypatch
                 headers={"Idempotency-Key": "full-e2e-1"},
             )
             assert r_conflict.status_code == 409
+
+            if cli is not None:
+                from morphy_cli.client import EngineError
+
+                duplicate = cli.submit_job(org, db, req_body["sql"], idempotency_key="full-e2e-1")
+                assert duplicate["id"] == str(jid)
+                assert cli.get_job(jid, org)["state"] == "QUEUED"
+                assert any(job["id"] == str(jid) for job in cli.list_jobs(org)["jobs"])
+                with pytest.raises(EngineError) as exc:
+                    cli.submit_job(org, db, "SELECT amount FROM records", idempotency_key="full-e2e-1")
+                assert exc.value.status_code == 409
 
             # 2) Execute via JobWorker + reservation + live reauth + SqliteCsvAdapter + LocalEncryptedStore.
             async def run_worker_and_check_reservation() -> str:
@@ -287,10 +335,17 @@ def test_full_e2e_http_worker_reservation_export_retention(tmp_path, monkeypatch
             body = r_res.json()
             assert body["columns"] == ["region", "note", "amount"]
             assert body["rows"] == [["APAC", "=1+1", "20"]]
+            if cli is not None:
+                assert cli.poll_job(jid, org, interval_s=0, max_wait_s=1)["state"] == "SUCCEEDED"
+                assert cli.get_job_results(jid, org) == body
 
             # Outsider denied (no oracle).
             current_actor[0] = outsider
             assert client.get(res_route, params={"org_id": str(org)}).status_code == 404
+            if cli is not None:
+                with pytest.raises(EngineError) as exc:
+                    cli.get_job_results(jid, org)
+                assert exc.value.status_code == 404
             current_actor[0] = actor
 
             # 4) CSV (formula-safe) and Parquet exports; object key never exposed.
@@ -310,6 +365,14 @@ def test_full_e2e_http_worker_reservation_export_retention(tmp_path, monkeypatch
             r_pq_exp = client.post("/api/v2/exports", json={**exp_csv_req, "format": "parquet"})
             assert r_pq_exp.status_code == 201, r_pq_exp.text
             pq_eid = r_pq_exp.json()["id"]
+            if cli is not None:
+                cli_csv = cli.create_export(org, jid, "csv")
+                assert list(csv.reader(io.StringIO(cli.download_export(cli_csv["id"], org).decode()))) == [
+                    ["region", "note", "amount"],
+                    ["APAC", "'=1+1", "20"],
+                ]
+                cli_pq = cli.create_export(org, jid, "parquet")
+                assert cli.download_export(cli_pq["id"], org).startswith(b"PAR1")
             r_pq_dl = client.get(f"/api/v2/exports/{pq_eid}/download", params={"org_id": str(org)})
             assert r_pq_dl.status_code == 200, r_pq_dl.text
             pq = pytest.importorskip("pyarrow.parquet")
@@ -342,6 +405,10 @@ def test_full_e2e_http_worker_reservation_export_retention(tmp_path, monkeypatch
             asyncio.run(toggle_permission(True))
             assert client.get(res_route, params={"org_id": str(org)}).status_code == 404
             assert client.get(f"/api/v2/exports/{csv_eid}/download", params={"org_id": str(org)}).status_code == 404
+            if cli is not None:
+                with pytest.raises(EngineError) as exc:
+                    cli.download_export(csv_eid, org)
+                assert exc.value.status_code == 404
             asyncio.run(toggle_permission(False))
 
             # 6) Reservation safety + cascade reclamation + delete failure retry + final cleanup.
@@ -483,6 +550,14 @@ def test_full_e2e_http_worker_reservation_export_retention(tmp_path, monkeypatch
             # After retention deleted the manifest, HTTP result & export download return 404.
             assert client.get(res_route, params={"org_id": str(org)}).status_code == 404
             assert client.get(f"/api/v2/exports/{csv_eid}/download", params={"org_id": str(org)}).status_code == 404
+            if cli is not None:
+                with pytest.raises(EngineError) as exc:
+                    cli.get_job_results(jid, org)
+                assert exc.value.status_code == 404
+                cancelled = cli.submit_job(org, db, "SELECT amount FROM records",
+                                           idempotency_key="full-e2e-cli-cancel")
+                assert cli.cancel_job(cancelled["id"], org)["state"] == "CANCELLED"
+                assert cli.cancel_job(cancelled["id"], org)["state"] == "CANCELLED"
     finally:
         app.dependency_overrides.clear()
         app.dependency_overrides.update(previous)
