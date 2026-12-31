@@ -13,6 +13,9 @@ from app.engine.federation.authorization import (
 from app.engine.federation.plan import parse_plan
 from app.engine.federation.submission import submit_prepared
 from app.engine.federation.attempt import execute_claimed_attempt
+from app.engine.federation.worker import FederationJobWorker
+from app.engine.results import LocalEncryptedStore,build_result_aad
+import json
 from app.engine.federation.bridge import execute_federation_with_adapters
 from app.engine.federation.codec import FederationInputError
 from dataclasses import replace
@@ -31,7 +34,7 @@ def test_preparation_off_by_default(monkeypatch):
 
 
 @pytest.mark.skipif(not os.getenv("MORPHY_INTEGRATION_DSN"), reason="Disposable migrated PostgreSQL only")
-def test_prepare_and_reauthorize_two_csv_sources(monkeypatch):
+def test_prepare_and_reauthorize_two_csv_sources(monkeypatch,tmp_path):
     monkeypatch.setenv("MORPHY_FEDERATION_STAGING", "1")
     monkeypatch.delenv("VERCEL", raising=False)
     monkeypatch.delenv("MORPHY_QUOTAS_ENABLED", raising=False)
@@ -159,6 +162,46 @@ def test_prepare_and_reauthorize_two_csv_sources(monkeypatch):
             assert run.result.columns==("amount","customer_name")
             assert run.result.rows==(("10","Alice"),)
             assert run.result.row_count==1
+
+            # Exercise real typed claim, heartbeat, encrypted reservation and
+            # publication. Legacy SQL claim remains isolated.
+            await approve_prepared(cfg,org,actor,another.approval_id)
+            second=await submit_prepared(cfg,org,actor,another.approval_id,"fed-second-key")
+            storage=LocalEncryptedStore(tmp_path,os.urandom(32),key_version="fixture-v1")
+            typed_worker=FederationJobWorker(cfg,storage,heartbeat_interval_s=0.05)
+            outcome=await typed_worker.process_one()
+            assert outcome.job_id==second["id"] and outcome.status=="succeeded"
+            result=await admin.fetchrow("SELECT * FROM morphy_private.result_manifests WHERE job_id=$1",second["id"])
+            assert result is not None
+            plaintext=await storage.get_decrypted(result["object_key"],
+                expected_plaintext_sha256=result["plaintext_sha256"],
+                expected_ciphertext_sha256=result["ciphertext_sha256"],key_version=result["key_version"],
+                aad=build_result_aad(org,second["id"],result["object_key"],result["lease_epoch"]))
+            assert json.loads(plaintext)["rows"]==[["10","Alice"]]
+            assert await admin.fetchval("SELECT state FROM morphy_private.result_artifact_reservations WHERE object_key=$1",
+                                         result["object_key"])=="PUBLISHED"
+            assert (await typed_worker.process_one()).status=="idle"
+
+            # Requeue the manually claimed fixture for a real lease-epoch 2.
+            # Revoke the right grant after upload but before publication;
+            # the transaction must deny publication and delete its own artifact.
+            await admin.execute(
+                """UPDATE morphy_private.query_jobs SET state='QUEUED',worker_id=NULL,lease_expires_at=NULL
+                   WHERE id=$1""",jid)
+            class RevokingStore(LocalEncryptedStore):
+                async def put_encrypted(self,*args,**kwargs):
+                    artifact=await super().put_encrypted(*args,**kwargs)
+                    self.uploaded=artifact.object_key
+                    async with admin.transaction():
+                        await admin.execute("SELECT set_config('request.jwt.claim.sub',$1,true)",str(actor))
+                        await admin.execute(
+                            "SELECT morphy_private.set_federation_source_grant($1,$2,false,'{}'::jsonb)",org,right)
+                    return artifact
+            revoking=RevokingStore(tmp_path,os.urandom(32),key_version="revocation-v1")
+            denied=await FederationJobWorker(cfg,revoking,heartbeat_interval_s=0.05).process_one()
+            assert denied.job_id==jid and denied.status=="failed" and denied.error_code=="POLICY_DENIED"
+            assert not await admin.fetchval("SELECT 1 FROM morphy_private.result_manifests WHERE job_id=$1",jid)
+            assert not await revoking.exists(revoking.uploaded)
 
             def must_not_connect(_):
                 raise AssertionError("Denied authorization must not construct an adapter")
