@@ -16,7 +16,7 @@ PUBLIC_FIELDS = ("id", "org_id", "database_id", "state", "attempt", "max_attempt
 COLUMNS = ",".join("j."+f for f in PUBLIC_FIELDS)
 # Never return payload, hashes, worker ids, lease, credentials or object keys.
 VISIBLE = """
-  j.actor_id=$1 AND j.org_id=$2
+  j.actor_id=$1 AND j.org_id=$2 AND j.job_kind='sql_v1'
   AND EXISTS (SELECT 1 FROM public.memberships m WHERE m.org_id=j.org_id AND m.user_id=$1)
   AND public.effective_permission(j.database_id)->>'mode' IN ('QUERY_ONLY','SCHEMA_EDIT')
 """

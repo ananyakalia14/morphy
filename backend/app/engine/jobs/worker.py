@@ -94,6 +94,7 @@ class JobRecord:
     max_attempts: int
     lease_epoch: int
     max_result_bytes: int
+    job_kind: str = "sql_v1"
 
     @classmethod
     def from_row(cls, row: Any) -> "JobRecord":
@@ -111,6 +112,7 @@ class JobRecord:
             max_attempts=row["max_attempts"],
             lease_epoch=row["lease_epoch"],
             max_result_bytes=row["max_result_bytes"],
+            job_kind=row.get("job_kind", "sql_v1"),
         )
 
 
@@ -421,7 +423,9 @@ class JobWorker:
         if job is None:
             return ProcessOutcome(job_id=None, status="idle")
 
-        if self.reauthorizer is None:
+        # Only SQL is supported by this worker. Even malformed claim output
+        # must not reach SQL reauthorization, adapter or result storage.
+        if job.job_kind != "sql_v1" or self.reauthorizer is None:
             status = await self._fail_fenced(job, "POLICY_DENIED")
             return ProcessOutcome(job_id=job.id, status=status, error_code="POLICY_DENIED")
 
