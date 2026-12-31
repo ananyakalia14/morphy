@@ -126,6 +126,7 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f tests/dashboards.sql
           psql -X -v ON_ERROR_STOP=1 -f tests/query-jobs.sql
           psql -X -v ON_ERROR_STOP=1 -f tests/artifact-reservations.sql
+          psql -X -v ON_ERROR_STOP=1 -f tests/typed-job-sources.sql
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
