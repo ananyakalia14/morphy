@@ -16,8 +16,12 @@ client was about to start the call, not proof that a provider received it;
 http_response_received means response headers arrived. A provider error does
 not undo the dispatch. No raw messages, authorization headers or response
 contents are stored in the receipt. An in-memory PreparedEgress carries the
-exact body; a future authorized preview must use that boundary, never the
-model's explanation.
+exact body. For the built-in synthetic fixture only, pass
+`--include-synthetic-payload` to the hosted evaluator to include the exact
+outgoing JSON body linked by receipt ID. Default reports omit previews;
+blocked calls never produce a preview. The flag does not confer authorization
+to export real data. Future authorized live previews must use this boundary,
+never the model's explanation.
 
 This is deliberately not a privacy guarantee: heuristics miss names,
 addresses, other identifiers and obfuscated content. No live /generate

@@ -55,17 +55,19 @@ def test_wire_receipt_and_zero_dispatch_on_block(monkeypatch):
     monkeypatch.delenv("VERCEL",raising=False)
     events=[]
     requests=[]
+    previews=[]
     def handle(req):
         requests.append(req.content)
         return httpx.Response(200,json={"choices":[{"message":{"content":"ok"}}]})
     original=httpx.AsyncClient
     monkeypatch.setattr(hosted.httpx,"AsyncClient",lambda **kw:original(transport=httpx.MockTransport(handle),**kw))
-    provider=hosted.create_benchmark_provider("groq","openai/gpt-oss-20b",receipt_sink=events.append)
+    provider=hosted.create_benchmark_provider("groq","openai/gpt-oss-20b",receipt_sink=events.append,synthetic_preview_sink=lambda rid,body:previews.append((rid,body)))
     with pytest.raises(ProviderUnavailable):
         asyncio.run(provider.complete([{"role":"user","content":"fixture@example.invalid"}]))
-    assert not requests and [e.status for e in events]==["blocked"]
+    assert not requests and not previews and [e.status for e in events]==["blocked"]
     assert asyncio.run(provider.complete([{"role":"user","content":"Count orders"}]))=="ok"
     assert len(requests)==1
+    assert previews==[(events[-1].receipt_id,requests[0])]
     assert [e.status for e in events]==["blocked","dispatch_attempted","http_response_received"]
     assert events[-1].receipt_id==events[-2].receipt_id
     assert events[-1].payload_sha256==sha256(requests[0]).hexdigest()

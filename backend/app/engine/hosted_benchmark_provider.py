@@ -30,6 +30,7 @@ class HostedBenchmarkProvider:
     token:str=field(repr=False)
     timeout_seconds:float=45.0
     receipt_sink:object=field(default=None,repr=False,compare=False)
+    synthetic_preview_sink:object=field(default=None,repr=False,compare=False)
 
     @property
     def name(self):
@@ -67,6 +68,9 @@ class HostedBenchmarkProvider:
                 ) as client:
                     if self.receipt_sink is not None:
                         self.receipt_sink(replace(prepared.receipt,status="dispatch_attempted"))
+                    # Preview is opt-in, benchmark-only; never includes credentials.
+                    if self.synthetic_preview_sink is not None:
+                        self.synthetic_preview_sink(prepared.receipt.receipt_id,prepared.body)
                     async with client.stream("POST",self.endpoint,content=prepared.body,
                         headers={"Authorization":f"Bearer {self.token}","Accept":"application/json",
                                  "Content-Type":"application/json"}) as response:
@@ -108,7 +112,7 @@ def _guard():
         raise ProviderUnavailable("Confirm free account and disabled billing before benchmarking.")
 
 
-def create_benchmark_provider(provider,model,*,receipt_sink=None):
+def create_benchmark_provider(provider,model,*,receipt_sink=None,synthetic_preview_sink=None):
     _guard()
     try:
         endpoint=_endpoint(provider,model)
@@ -117,7 +121,7 @@ def create_benchmark_provider(provider,model,*,receipt_sink=None):
         token=os.getenv(env_key,"")
         if not token or len(token)>4096 or not token.isascii() or any(ord(c)<=32 or ord(c)>126 for c in token):
             raise ValueError
-        return HostedBenchmarkProvider(provider,model,endpoint,token,receipt_sink=receipt_sink)
+        return HostedBenchmarkProvider(provider,model,endpoint,token,receipt_sink=receipt_sink,synthetic_preview_sink=synthetic_preview_sink)
     except (ValueError,KeyError,TypeError):
         raise ProviderUnavailable("Hosted benchmark configuration unavailable.") from None
 
