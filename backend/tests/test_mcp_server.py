@@ -75,5 +75,7 @@ def test_sdk_protocol_tool_list_and_call():
             assert {t.name for t in listing.tools}=={"get_schema","generate_query"}
             result=await client.call_tool("get_schema",{"source_id":str(uuid4())})
             assert not result.is_error
-            assert "records" in str(result.structured_content)
+            # SDK 2.x can return JSON text for an untyped dict response.
+            payload=result.structured_content or json.loads(result.content[0].text)
+            assert payload["tables"]=={"records":{"amount":"text"}}
     asyncio.run(scenario())
