@@ -18,6 +18,7 @@ from dataclasses import dataclass
 import json
 import logging
 import threading
+import time
 from typing import Any, Callable, Protocol
 from uuid import UUID, uuid4
 
@@ -418,14 +419,33 @@ class JobWorker:
         if auth_exec.plan_hash != job.plan_hash:
             raise ReauthorizationError("PLAN_STALE", "Compiled plan digest changed.")
 
+    def _supports_typed_job(self, job: JobRecord) -> bool:
+        return False
+
+    async def _execute_typed_job(self, job, cancel_token):
+        raise ReauthorizationError()
+
+    async def _verify_typed_publication(self, conn, job):
+        raise ReauthorizationError()
+
+    @staticmethod
+    def _remaining_deadline(deadline):
+        if deadline is None:
+            return None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Typed job deadline exceeded.")
+        return remaining
+
     async def process_one(self) -> ProcessOutcome:
         job = await self._claim_one()
         if job is None:
             return ProcessOutcome(job_id=None, status="idle")
 
-        # Only SQL is supported by this worker. Even malformed claim output
-        # must not reach SQL reauthorization, adapter or result storage.
-        if job.job_kind != "sql_v1" or self.reauthorizer is None:
+        # Default worker supports SQL only. A dedicated typed subclass must
+        # explicitly authorize the kind and provide its own executor.
+        typed = job.job_kind != "sql_v1"
+        if (typed and not self._supports_typed_job(job)) or (not typed and self.reauthorizer is None):
             status = await self._fail_fenced(job, "POLICY_DENIED")
             return ProcessOutcome(job_id=job.id, status=status, error_code="POLICY_DENIED")
 
@@ -439,20 +459,24 @@ class JobWorker:
         object_key: str | None = None
         reserved = False
         publish_confirmed = False
+        deadline = None
 
         try:
-            auth_exec = await self.reauthorizer.authorize(job)
-            self._validate_authorized_fingerprints(job, auth_exec)
-            if lease_lost.is_set() or cancel_token.is_cancelled():
-                status = await self._fail_fenced(job, "CANCELLED")
-                return ProcessOutcome(job_id=job.id, status=status, error_code="CANCELLED")
-
-            adapter = auth_exec.adapter
-            await adapter.connect(auth_exec.lease)
-            await adapter.validate_plan(auth_exec.plan)
-            result = await adapter.execute_readonly(
-                auth_exec.plan, auth_exec.limits, cancel=cancel_token
-            )
+            if typed:
+                result, deadline = await self._execute_typed_job(job, cancel_token)
+            else:
+                auth_exec = await self.reauthorizer.authorize(job)
+                self._validate_authorized_fingerprints(job, auth_exec)
+                if lease_lost.is_set() or cancel_token.is_cancelled():
+                    status = await self._fail_fenced(job, "CANCELLED")
+                    return ProcessOutcome(job_id=job.id, status=status, error_code="CANCELLED")
+    
+                adapter = auth_exec.adapter
+                await adapter.connect(auth_exec.lease)
+                await adapter.validate_plan(auth_exec.plan)
+                result = await adapter.execute_readonly(
+                    auth_exec.plan, auth_exec.limits, cancel=cancel_token
+                )
 
             if lease_lost.is_set() or cancel_token.is_cancelled():
                 status = await self._fail_fenced(job, "CANCELLED")
@@ -465,33 +489,38 @@ class JobWorker:
                 return ProcessOutcome(job_id=job.id, status=status, error_code="LIMIT_EXCEEDED")
 
             # Reauthorize again immediately before reserving/uploading.
-            pub_check = await self.reauthorizer.authorize(job)
-            try:
-                self._validate_authorized_fingerprints(job, pub_check)
-            finally:
-                pub_adapter = getattr(pub_check, "adapter", None)
-                if pub_adapter is not None and pub_adapter is not adapter:
-                    with suppress(Exception):
-                        await pub_adapter.close()
+            if typed:
+                self._remaining_deadline(deadline)
+            else:
+                pub_check = await self.reauthorizer.authorize(job)
+                try:
+                    self._validate_authorized_fingerprints(job, pub_check)
+                finally:
+                    pub_adapter = getattr(pub_check, "adapter", None)
+                    if pub_adapter is not None and pub_adapter is not adapter:
+                        with suppress(Exception):
+                            await pub_adapter.close()
             if lease_lost.is_set() or cancel_token.is_cancelled():
                 status = await self._fail_fenced(job, "CANCELLED")
                 return ProcessOutcome(job_id=job.id, status=status, error_code="CANCELLED")
 
             # DURABLE RESERVATION BEFORE ANY STORAGE WRITE.
             object_key = allocate_object_key()
-            reserved = await self._reserve_artifact(job, object_key)
+            async with asyncio.timeout(self._remaining_deadline(deadline)):
+                reserved = await self._reserve_artifact(job, object_key)
             if not reserved:
                 return ProcessOutcome(job_id=job.id, status="fenced_out")
 
             aad = build_result_aad(job.org_id, job.id, object_key, job.lease_epoch)
-            artifact = await self.storage.put_encrypted(
-                plaintext,
-                object_key=object_key,
-                content_type="application/json",
-                ttl_seconds=self.result_ttl_seconds,
-                max_bytes=max_bytes,
-                aad=aad,
-            )
+            async with asyncio.timeout(self._remaining_deadline(deadline)):
+                artifact = await self.storage.put_encrypted(
+                    plaintext,
+                    object_key=object_key,
+                    content_type="application/json",
+                    ttl_seconds=self.result_ttl_seconds,
+                    max_bytes=max_bytes,
+                    aad=aad,
+                )
 
             if lease_lost.is_set() or cancel_token.is_cancelled():
                 await self._release_and_delete(job, object_key)
@@ -499,12 +528,32 @@ class JobWorker:
                 return ProcessOutcome(job_id=job.id, status=status, error_code="CANCELLED")
 
             pub_conn = None
-            verify_tx = getattr(self.reauthorizer, "verify_in_transaction", None)
+            verify_tx = self._verify_typed_publication if typed else getattr(self.reauthorizer, "verify_in_transaction", None)
             try:
-                pub_conn = await self._connector(self.control_dsn)
-                if callable(verify_tx):
-                    async with pub_conn.transaction():
-                        await verify_tx(pub_conn, job)
+                async with asyncio.timeout(self._remaining_deadline(deadline)):
+                    pub_conn = await self._connector(self.control_dsn)
+                    if callable(verify_tx):
+                        async with pub_conn.transaction():
+                            await verify_tx(pub_conn, job)
+                            published = await pub_conn.fetchval(
+                                """
+                                SELECT morphy_private.publish_reserved_result(
+                                    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
+                                )
+                                """,
+                                job.id,
+                                self.worker_id,
+                                job.lease_epoch,
+                                artifact.object_key,
+                                artifact.plaintext_sha256,
+                                artifact.ciphertext_sha256,
+                                artifact.plaintext_bytes,
+                                artifact.ciphertext_bytes,
+                                artifact.content_type,
+                                artifact.key_version,
+                                artifact.expires_at,
+                            )
+                    else:
                         published = await pub_conn.fetchval(
                             """
                             SELECT morphy_private.publish_reserved_result(
@@ -523,32 +572,13 @@ class JobWorker:
                             artifact.key_version,
                             artifact.expires_at,
                         )
-                else:
-                    published = await pub_conn.fetchval(
-                        """
-                        SELECT morphy_private.publish_reserved_result(
-                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
-                        )
-                        """,
-                        job.id,
-                        self.worker_id,
-                        job.lease_epoch,
-                        artifact.object_key,
-                        artifact.plaintext_sha256,
-                        artifact.ciphertext_sha256,
-                        artifact.plaintext_bytes,
-                        artifact.ciphertext_bytes,
-                        artifact.content_type,
-                        artifact.key_version,
-                        artifact.expires_at,
-                    )
             except ReauthorizationError as error:
                 await self._release_and_delete(job, artifact.object_key)
                 status = await self._fail_fenced(job, error.code)
                 return ProcessOutcome(
                     job_id=job.id, status=status, error_code=error.code
                 )
-            except Exception:
+            except Exception as error:
                 # Uncertain commit outcome: reconcile manifest + reservation BEFORE deleting!
                 reconciled = await self._reconcile_manifest(
                     job.id, job.lease_epoch, artifact.object_key
@@ -560,10 +590,9 @@ class JobWorker:
                     )
                 if reconciled is False:
                     await self._release_and_delete(job, artifact.object_key)
-                    status = await self._fail_fenced(job, "ADAPTER_UNAVAILABLE")
-                    return ProcessOutcome(
-                        job_id=job.id, status=status, error_code="ADAPTER_UNAVAILABLE"
-                    )
+                    code = "LIMIT_EXCEEDED" if typed and isinstance(error, TimeoutError) else "ADAPTER_UNAVAILABLE"
+                    status = await self._fail_fenced(job, code)
+                    return ProcessOutcome(job_id=job.id, status=status, error_code=code)
                 # Still uncertain (DB completely unreachable): NEVER delete the artifact.
                 log.warning(
                     "Uncertain publish outcome for job %s; retaining reserved artifact",
@@ -589,7 +618,7 @@ class JobWorker:
         except Exception as error:
             if reserved and object_key and not publish_confirmed:
                 await self._release_and_delete(job, object_key)
-            code = "CANCELLED" if lease_lost.is_set() else _map_execution_error(error)
+            code = "CANCELLED" if lease_lost.is_set() else ("LIMIT_EXCEEDED" if typed and isinstance(error, TimeoutError) else _map_execution_error(error))
             if code == "ADAPTER_ERROR" and type(error).__module__.startswith("app.engine.results"):
                 code = "STORAGE_ERROR"
             status = await self._fail_fenced(job, code)
