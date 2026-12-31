@@ -1,5 +1,14 @@
 # Completion status
 
+## MORPHY 2.0 backend MVP integration — 30 December 2026
+
+- Integrated async jobs, encrypted result storage/export, retention, worker runtime and actor/tenant quotas in [#65](https://github.com/ananyakalia14/morphy/pull/65); guarded local model provider/retrieval/reranking/typed draft and tenant-scoped cache in [#66](https://github.com/ananyakalia14/morphy/pull/66).
+- Both combined PR CI runs passed 9/9 jobs. Model candidate CI: 222 backend tests passed (16 service-dependent skips), 30 live PostgreSQL integration tests passed, 8 live quota tests passed, MySQL and MariaDB integration checks passed, and worker image/CLI/website checks passed. Main push [52740892258](https://github.com/ananyakalia14/morphy/actions/runs/52740892258) passed.
+- Independently verified fresh PostgreSQL 18 fixture + migrations 001–008 and 010–015, five SQL policy/job/artifact checks, and 12 targeted quota/generation tests with no skips. Disposable cluster was stopped.
+- Vercel deployment at commit `ecd69d59146f86363211e455242746b3b2b6f90a`: website HTTP 200; sample engine health HTTP 200; async endpoint HTTP 503 with "Asynchronous jobs are disabled." This is the intended default. Authenticated production staging and actual hosted migration history remain separate checks.
+- Code integration is not a production go/no-go: persistent API/worker/retention infrastructure, private result storage, backup/restore rehearsal, production migration review/approval and feature-flag activation are still required. Production inference and asynchronous v2 remain disabled. The full local 300-case benchmark remains unfinished; no leaderboard, accuracy or production latency claim.
+- CLI hardening and job client parity are under combined review in [#67](https://github.com/ananyakalia14/morphy/pull/67). Extended connectors (ClickHouse, MongoDB, Snowflake, BigQuery), production federation, and platform operations are separate scope.
+
 ## Working and tested
 - Private and organization-shared saved SQL definitions with current database permissions and revision-checked client edits.
 - Dashboard definitions, panel references and viewer-policy result rendering.
@@ -23,7 +32,7 @@
 - Updated combined launcher requires a working Docker engine before its Supabase stage can be exercised.
 
 ## Original requirements still requiring implementation
-- Snowflake, BigQuery, DuckDB, ClickHouse and MongoDB connectors. The MySQL and MariaDB connectors require allowlisted targets and verified TLS for remote use.
+- Snowflake, BigQuery, ClickHouse and MongoDB connectors; DuckDB is implemented as a tested worker adapter but requires explicit capability and runtime release verification. The MySQL and MariaDB connectors require allowlisted targets and verified TLS for remote use.
 - Enable permission-scoped Redis semantic schema search and the Redis audit publisher in production. Fuzzy SQL reuse and Cuckoo-filter username acceleration remain open.
 - Dashboard layout/chart configuration and viewer-facing website/terminal integration (CLI integration completed with /dashboard).
 - Frontier-provider benchmark mode and opt-in egress controls.

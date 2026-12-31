@@ -55,10 +55,18 @@ jobs:
           MORPHY_TARGET_HOSTS: 127.0.0.1:55422
         run: |
           docker compose -f backend/docker-compose.worker.yml config --quiet
+          docker compose -f backend/docker-compose.worker.yml --profile api config --quiet
           docker build -f backend/Dockerfile.worker -t morphy-worker:ci backend
           test "$(docker run --rm morphy-worker:ci whoami)" = "morphy"
           docker run --rm morphy-worker:ci python -m app.engine.jobs --help
           docker run --rm morphy-worker:ci python -m app.engine.retention --help
+          test "$(docker run --rm morphy-worker:ci id -u)" = "10001"
+          docker run --rm morphy-worker:ci python -c "from app.main import app; assert '/api/v2/jobs' in app.openapi()['paths']"
+          volume="morphy-ci-results-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker volume create "$volume" >/dev/null
+          trap 'docker volume rm "$volume" >/dev/null' EXIT
+          docker run --rm -v "$volume:/var/lib/morphy/results" morphy-worker:ci python -c "from pathlib import Path; p=Path('/var/lib/morphy/results'); assert p.stat().st_uid == 10001; (p/'fixture.txt').write_text('synthetic')"
+          docker run --rm -v "$volume:/var/lib/morphy/results" morphy-worker:ci python -c "from pathlib import Path; assert Path('/var/lib/morphy/results/fixture.txt').read_text() == 'synthetic'"
 
   sql-policies:
     runs-on: ubuntu-latest
