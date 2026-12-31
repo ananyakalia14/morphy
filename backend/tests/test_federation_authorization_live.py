@@ -12,6 +12,10 @@ from app.engine.federation.authorization import (
 )
 from app.engine.federation.plan import parse_plan
 from app.engine.federation.submission import submit_prepared
+from app.engine.federation.attempt import execute_claimed_attempt
+from app.engine.federation.bridge import execute_federation_with_adapters
+from app.engine.federation.codec import FederationInputError
+from dataclasses import replace
 from fastapi import HTTPException
 from app.engine.security import encrypt_uri
 
@@ -130,6 +134,31 @@ def test_prepare_and_reauthorize_two_csv_sources(monkeypatch):
                 "SELECT day_count FROM morphy_private.api_quota_counters WHERE org_id=$1 AND operation IN ('federation_prepare','federation_attempt')", org,
             )
             assert sorted(r["day_count"] for r in counts) == [2,2,4,4]
+            # A changed compiled hash must fail inside the bridge itself,
+            # even if earlier authorization produced trusted source bindings.
+            wrong = replace(approved.snapshot, sources=(
+                replace(approved.snapshot.sources[0],compiled_plan_hash="f"*64),
+                approved.snapshot.sources[1],
+            ))
+            with pytest.raises(FederationInputError):
+                await execute_federation_with_adapters(plan,authorized.left,authorized.right,
+                                                       expected_snapshot=wrong)
+            # No federation claim function yet: simulate a claim only in this
+            # disposable fixture to exercise the fenced attempt execution.
+            worker=uuid4()
+            await admin.execute(
+                """UPDATE morphy_private.query_jobs SET state='RUNNING',worker_id=$1,
+                   attempt=1,lease_epoch=1,lease_expires_at=clock_timestamp()+interval '30 seconds'
+                   WHERE id=$2""",worker,jid,
+            )
+            with pytest.raises(FederationAuthorizationDenied):
+                await execute_claimed_attempt(cfg,jid,org,worker,2)
+            with pytest.raises(FederationAuthorizationDenied):
+                await execute_claimed_attempt(cfg,jid,org,uuid4(),1)
+            run=await execute_claimed_attempt(cfg,jid,org,worker,1)
+            assert run.result.columns==("amount","customer_name")
+            assert run.result.rows==(("10","Alice"),)
+            assert run.result.row_count==1
 
             def must_not_connect(_):
                 raise AssertionError("Denied authorization must not construct an adapter")
@@ -147,6 +176,8 @@ def test_prepare_and_reauthorize_two_csv_sources(monkeypatch):
                 await approve_prepared(cfg,org,actor,another.approval_id)
             with pytest.raises(FederationAuthorizationDenied):
                 await submit_prepared(cfg,org,actor,approved.approval_id,"fed-test-key")
+            with pytest.raises(FederationAuthorizationDenied):
+                await execute_claimed_attempt(cfg,jid,org,worker,1)
         finally:
             if org is not None:
                 await admin.execute("DELETE FROM public.organizations WHERE id=$1", org)
