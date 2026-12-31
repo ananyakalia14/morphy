@@ -46,7 +46,7 @@ _PLANNED_CAPABILITIES: dict[str, AdapterCapabilities] = {
         supports_pooling=False,
         supports_tls_verify_full=True,
         supports_binary_equality=False,
-        unavailable_reason="not_implemented",
+        unavailable_reason="requires_sql_api_policy_integration",
     ),
     "mongodb": AdapterCapabilities(
         dialect="mongodb",
@@ -59,7 +59,7 @@ _PLANNED_CAPABILITIES: dict[str, AdapterCapabilities] = {
         supports_pooling=False,
         supports_tls_verify_full=True,
         supports_binary_equality=False,
-        unavailable_reason="requires_aggregation_policy_compiler",
+        unavailable_reason="requires_typed_api_and_worker_integration",
     ),
 }
 
