@@ -72,27 +72,10 @@ class ControlClient:
         )
 
     def update_profile(self, display_name: str, avatar_path: Optional[str] = None) -> None:
-        try:
-            self._request(
-                "POST",
-                "/rest/v1/rpc/update_profile",
-                json_body={"full_name": display_name.strip(), "avatar": avatar_path},
-            )
-            return
-        except Exception:
-            pass
-
-        profile = self.get_profile()
-        user_id = profile.get("id") if profile else None
-        if not user_id:
-            status = self.auth.status()
-            user_id = status.get("user_id")
-        if not user_id:
-            raise ControlPlaneError("Must be authenticated with a claimed profile to edit.")
         self._request(
-            "PATCH",
-            f"/rest/v1/profiles?id=eq.{user_id}",
-            json_body={"display_name": display_name.strip()},
+            "POST",
+            "/rest/v1/rpc/update_profile",
+            json_body={"full_name": display_name.strip(), "avatar": avatar_path},
         )
 
     # --- Organizations ---
@@ -163,19 +146,10 @@ class ControlClient:
         )
 
     def withdraw_invitation(self, invitation_id: str) -> None:
-        try:
-            self._request(
-                "POST",
-                "/rest/v1/rpc/revoke_invitation",
-                json_body={"inv": invitation_id},
-            )
-            return
-        except Exception:
-            pass
-
         self._request(
-            "DELETE",
-            f"/rest/v1/invitations?id=eq.{invitation_id}",
+            "POST",
+            "/rest/v1/rpc/revoke_invitation",
+            json_body={"inv": invitation_id},
         )
 
     def find_people(self, prefix: str) -> list[dict[str, Any]]:
@@ -235,8 +209,41 @@ class ControlClient:
             },
         )
 
-    def delete_dashboard(self, dashboard_id: str) -> None:
-        self._request("DELETE", f"/rest/v1/dashboards?id=eq.{dashboard_id}")
+    def delete_dashboard(self, dashboard_id: str, revision: Optional[int] = None) -> None:
+        path = f"/rest/v1/dashboards?id=eq.{dashboard_id}"
+        if revision is not None:
+            path += f"&revision=eq.{revision}"
+        deleted = self._request("DELETE", path)
+        if revision is not None and not deleted:
+            raise ControlPlaneError(
+                "Dashboard changed or your access changed. Reload and try again."
+            )
+
+    def update_dashboard(
+        self,
+        dashboard_id: str,
+        revision: int,
+        *,
+        title: Optional[str] = None,
+        shared: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        patch: dict[str, Any] = {}
+        if title is not None:
+            patch["title"] = title.strip()
+        if shared is not None:
+            patch["shared"] = shared
+        if not patch:
+            raise ControlPlaneError("No dashboard fields provided to update.")
+        updated = self._request(
+            "PATCH",
+            f"/rest/v1/dashboards?id=eq.{dashboard_id}&revision=eq.{revision}",
+            json_body=patch,
+        )
+        if not updated:
+            raise ControlPlaneError(
+                "Dashboard changed or your access changed. Reload and try again."
+            )
+        return updated[0] if isinstance(updated, list) else updated
 
     # --- Cloud Saved Queries (003) ---
 
@@ -268,8 +275,44 @@ class ControlClient:
             return str(res[0].get("id"))
         return str(res)
 
-    def delete_saved_query(self, query_id: str) -> None:
-        self._request("DELETE", f"/rest/v1/saved_queries?id=eq.{query_id}")
+    def delete_saved_query(self, query_id: str, revision: Optional[int] = None) -> None:
+        path = f"/rest/v1/saved_queries?id=eq.{query_id}"
+        if revision is not None:
+            path += f"&revision=eq.{revision}"
+        deleted = self._request("DELETE", path)
+        if revision is not None and not deleted:
+            raise ControlPlaneError(
+                "Saved query changed or your access changed. Reload and try again."
+            )
+
+    def update_saved_query(
+        self,
+        query_id: str,
+        revision: int,
+        *,
+        title: Optional[str] = None,
+        sql_text: Optional[str] = None,
+        shared: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        patch: dict[str, Any] = {}
+        if title is not None:
+            patch["title"] = title.strip()
+        if sql_text is not None:
+            patch["sql_text"] = sql_text.strip()
+        if shared is not None:
+            patch["shared"] = shared
+        if not patch:
+            raise ControlPlaneError("No saved query fields provided to update.")
+        updated = self._request(
+            "PATCH",
+            f"/rest/v1/saved_queries?id=eq.{query_id}&revision=eq.{revision}",
+            json_body=patch,
+        )
+        if not updated:
+            raise ControlPlaneError(
+                "Saved query changed or your access changed. Reload and try again."
+            )
+        return updated[0] if isinstance(updated, list) else updated
 
     # --- Permissions & Access Policy ---
 

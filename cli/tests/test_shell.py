@@ -486,7 +486,8 @@ class TestHandleCommand:
     def test_connect(self):
         ctx = create_test_context(is_live=True)
         ctx.active_db_id = "test-uuid"
-        result = _handle_command(ctx, "/connect postgresql://readonly@localhost/db")
+        with patch("getpass.getpass", return_value="postgresql://readonly@localhost/db"):
+            result = _handle_command(ctx, "/connect")
         assert "Connected successfully" in result
 
     def test_import_missing_file(self):
@@ -974,3 +975,123 @@ class TestMainEntrypoint:
                 with pytest.raises(SystemExit) as exc:
                     main()
                 assert exc.value.code == 130
+
+
+class TestP106Hardening:
+    def test_sample_remote_http_rejected(self):
+        with pytest.raises(SystemExit):
+            MorphyClient("http://remote.host:8000")
+
+    def test_url_userinfo_rejected(self):
+        with pytest.raises(SystemExit):
+            MorphyClient("https://user:secret@remote.host:8000")
+        from morphy_cli.auth import AuthError, AuthManager
+        with pytest.raises(AuthError):
+            AuthManager(supabase_url="https://user:secret@remote.supabase.co", supabase_key="anon")
+
+    def test_auth_remote_http_rejected(self):
+        from morphy_cli.auth import AuthError, AuthManager
+        with pytest.raises(AuthError):
+            AuthManager(supabase_url="http://remote.supabase.co", supabase_key="anon")
+
+    def test_safe_get_and_generate_retry_rules(self):
+        import httpx
+        c = MorphyClient("http://127.0.0.1:8000")
+        ok_resp = MagicMock()
+        ok_resp.is_error = False
+        ok_resp.status_code = 200
+        ok_resp.json.return_value = {"status": "ready"}
+
+        with patch.object(c._http, "get", side_effect=[httpx.ConnectError("flaky"), ok_resp]) as mock_get:
+            assert c.health() == {"status": "ready"}
+            assert mock_get.call_count == 2
+
+        # generate retries pre-send ConnectError once
+        with patch.object(c._http, "post", side_effect=[httpx.ConnectError("flaky"), ok_resp]) as mock_post:
+            assert c.generate("total revenue") == {"status": "ready"}
+            assert mock_post.call_count == 2
+
+        # generate does NOT retry ReadTimeout or 503 after server may have started inference
+        with patch.object(c._http, "post", side_effect=httpx.ReadTimeout("slow")) as mock_timeout:
+            with pytest.raises(EngineError) as exc:
+                c.generate("total revenue")
+            assert exc.value.status_code == 504
+            assert mock_timeout.call_count == 1
+
+        err_503 = MagicMock(is_error=True, status_code=503)
+        err_503.json.return_value = {"detail": "busy"}
+        with patch.object(c._http, "post", return_value=err_503) as mock_503:
+            with pytest.raises(EngineError) as exc:
+                c.generate("total revenue")
+            assert exc.value.status_code == 503
+            assert mock_503.call_count == 1
+
+        # query never retries
+        with patch.object(c._http, "post", side_effect=httpx.ConnectError("lost")) as mock_query_post:
+            with pytest.raises(EngineError) as exc:
+                c.query("SELECT 1")
+            assert exc.value.status_code == 503
+            assert mock_query_post.call_count == 1
+        c.close()
+
+    def test_csv_formula_safe_headers_whitespace_control_and_raw(self, tmp_path):
+        safe = format_csv(
+            ["=hdr()", "val"],
+            [["=cmd()", " +1"], ["\t-2", "\x01@sum"]],
+        )
+        assert "'=hdr()" in safe
+        assert "'=cmd()" in safe
+        assert "' +1" in safe
+        assert "'\t-2" in safe
+        assert "'\x01@sum" in safe
+
+        raw = format_csv(["col"], [["=1+1"]], formula_safe=False)
+        assert raw.strip().splitlines()[1] == "=1+1"
+
+        ctx = create_test_context()
+        ctx.last_result = {"columns": ["formula"], "rows": [["=1+1"]], "row_count": 1, "elapsed_ms": 1.0}
+        safe_path = tmp_path / "safe.csv"
+        raw_path = tmp_path / "raw.csv"
+        _handle_command(ctx, f"/export {safe_path}")
+        _handle_command(ctx, f"/export {raw_path} --raw")
+        assert "'=1+1" in safe_path.read_text(encoding="utf-8")
+        assert raw_path.read_text(encoding="utf-8").strip().splitlines()[1] == "=1+1"
+
+    def test_connect_rejects_inline_and_preserves_history(self):
+        import getpass
+        from prompt_toolkit import PromptSession
+        from prompt_toolkit.input import create_pipe_input
+        from prompt_toolkit.output import DummyOutput
+        from morphy_cli.shell import SafeInMemoryHistory
+
+        ctx = create_test_context(is_live=True)
+        ctx.active_db_id = "test-uuid"
+
+        # Real PromptSession + pipe input + DummyOutput must never store inline /connect in history
+        history = SafeInMemoryHistory()
+        with create_pipe_input() as pipe:
+            ps = PromptSession(input=pipe, output=DummyOutput(), history=history)
+            pipe.send_text("  /CONNECT postgresql://user:secret-marker@localhost/db\n")
+            submitted_connect = ps.prompt()
+            pipe.send_text("SELECT 1\n")
+            submitted_sql = ps.prompt()
+
+        assert "secret-marker" in submitted_connect
+        assert submitted_sql == "SELECT 1"
+        assert history.get_strings() == ["SELECT 1"]
+
+        with patch.object(ctx.client, "connect_database") as mock_conn:
+            rejected = _handle_command(ctx, submitted_connect)
+            mock_conn.assert_not_called()
+            assert "disabled" in rejected.lower()
+
+        # getpass must fail closed when GetPassWarning is raised (non-TTY echo fallback)
+        with patch("getpass.getpass", side_effect=getpass.GetPassWarning("echo")):
+            warn_res = _handle_command(ctx, "/connect")
+            assert "hidden input" in warn_res.lower()
+
+        with patch("getpass.getpass", return_value="postgresql://readonly:secret@localhost/db") as mock_gp:
+            res = _handle_command(ctx, "/connect")
+            mock_gp.assert_called_once()
+            assert "Connected successfully" in res
+            assert all("secret" not in item for item in history.get_strings())

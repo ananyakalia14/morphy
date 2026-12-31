@@ -6,6 +6,7 @@ from prompt_toolkit.completion import Completer, Completion
 # Commands available in the interactive shell.
 _ALL_COMMANDS = [
     ("/help", "Show available commands"),
+    ("/doctor", "Check CLI, engine, Ollama, Docker, and system readiness"),
     ("/schema", "Display the permitted database schema"),
     ("/examples", "List starter questions or suggested queries"),
     ("/ask", "Generate SQL from natural language (supports clarification & overview)"),
@@ -37,6 +38,12 @@ _ALL_COMMANDS = [
     ("/perm-revoke", "Revoke permissions for a role or user (/perm-revoke <role|user>)"),
     ("/export", "Export last query result to CSV file (/export <file.csv>)"),
     ("/json", "Display last query result formatted as JSON"),
+    ("/jobs", "List your v2 async query jobs in the active organization"),
+    ("/job", "Show status for a v2 async job (/job <id>)"),
+    ("/job-submit", "Submit an approved SQL query as a v2 async job (/job-submit <SQL>)"),
+    ("/job-cancel", "Cancel a v2 async job (/job-cancel <id>)"),
+    ("/job-result", "Fetch JSON results for a succeeded v2 job (/job-result <id>)"),
+    ("/job-export", "Download csv or parquet export for a v2 job (/job-export <id> <file.csv|parquet>)"),
     ("/exit", "Leave the session"),
     ("/quit", "Leave the session"),
 ]
