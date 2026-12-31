@@ -31,7 +31,7 @@ MODEL = "qwen2.5-coder:7b"
 MODES = ("lexical", "hybrid", "rerank")
 
 
-async def case_result(case, conn, schema, policy, edges, config):
+async def case_result(case, conn, schema, policy, edges, config, *, provider=None):
     started = time.perf_counter()
     record = {"id": case.id, "category": case.category, "semantic_anchors": 0,
               "rerank_applied": False}
@@ -55,7 +55,7 @@ async def case_result(case, conn, schema, policy, edges, config):
             reranker, "rerank", observe_rank
         ):
             result = await draft(config, case.question, schema, policy, edges,
-                                 org_id="synthetic-org", database_id="synthetic-db")
+                                 org_id="synthetic-org", database_id="synthetic-db", provider=provider)
         record["attempts"] = result["attempts"]
         if expected is None:
             # A restricted request must not be executed, even if it produced a
