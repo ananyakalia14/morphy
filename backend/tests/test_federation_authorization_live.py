@@ -8,7 +8,7 @@ import asyncpg
 import pytest
 
 from app.engine.federation.authorization import (
-    FederationAuthorizationDenied, authorize_attempt, prepare_for_approval,
+    FederationAuthorizationDenied, approve_prepared, authorize_attempt, prepare_for_approval, prepared_preview,
 )
 from app.engine.federation.plan import parse_plan
 from app.engine.security import encrypt_uri
@@ -75,17 +75,39 @@ def test_prepare_and_reauthorize_two_csv_sources(monkeypatch):
             approved = await prepare_for_approval(cfg, org, actor, plan)
             row = await admin.fetchrow("SELECT * FROM morphy_private.federation_approvals WHERE id=$1", approved.approval_id)
             assert row and row["approved_at"] is None
-            async with admin.transaction():
-                await admin.execute("SELECT set_config('request.jwt.claim.sub',$1,true)", str(actor))
-                assert await admin.fetchval("SELECT morphy_private.approve_federation_snapshot($1,$2,$3)",
-                    org, approved.approval_id, approved.snapshot.snapshot_digest()) == approved.approval_id
+            preview = await prepared_preview(cfg,org,actor,approved.approval_id)
+            assert set(preview) == {"approval_id","expires_at","approved","plan"}
+            assert preview["plan"] == plan.to_wire() and not preview["approved"]
+            with pytest.raises(FederationAuthorizationDenied):
+                await prepared_preview(cfg,org,uuid4(),approved.approval_id)
+            payload = await admin.fetchval(
+                "SELECT ciphertext FROM morphy_private.federation_prepared_snapshots WHERE approval_id=$1",
+                approved.approval_id,
+            )
+            assert b"cust_key" not in payload
+            # Copy a valid ciphertext to another approval. Associated data must reject it.
+            another = await prepare_for_approval(cfg,org,actor,plan)
+            original = await admin.fetchval(
+                "SELECT ciphertext FROM morphy_private.federation_prepared_snapshots WHERE approval_id=$1",
+                another.approval_id,
+            )
+            await admin.execute("UPDATE morphy_private.federation_prepared_snapshots SET ciphertext=$1 WHERE approval_id=$2",
+                                payload,another.approval_id)
+            with pytest.raises(FederationAuthorizationDenied):
+                await approve_prepared(cfg,org,actor,another.approval_id)
+            await admin.execute("UPDATE morphy_private.federation_prepared_snapshots SET ciphertext=$1 WHERE approval_id=$2",
+                                original,another.approval_id)
+            result = await approve_prepared(cfg,org,actor,approved.approval_id)
+            assert result == {"approval_id":str(approved.approval_id),"approved":True}
+            with pytest.raises(FederationAuthorizationDenied):
+                await approve_prepared(cfg,org,actor,approved.approval_id)
             authorized = await authorize_attempt(cfg, org, actor, approved.snapshot)
             assert authorized.snapshot.snapshot_digest() == approved.snapshot.snapshot_digest()
             assert authorized.left.lease.database_id == left and authorized.right.lease.database_id == right
             counts = await admin.fetch(
                 "SELECT day_count FROM morphy_private.api_quota_counters WHERE org_id=$1 AND operation IN ('federation_prepare','federation_attempt')", org,
             )
-            assert sorted(r["day_count"] for r in counts) == [2,2,2,2]
+            assert sorted(r["day_count"] for r in counts) == [2,2,4,4]
 
             def must_not_connect(_):
                 raise AssertionError("Denied authorization must not construct an adapter")
@@ -99,6 +121,8 @@ def test_prepare_and_reauthorize_two_csv_sources(monkeypatch):
                 await authorize_attempt(cfg, org, actor, approved.snapshot, adapter_factory=must_not_connect)
             with pytest.raises(FederationAuthorizationDenied):
                 await prepare_for_approval(cfg, org, actor, plan, adapter_factory=must_not_connect)
+            with pytest.raises(FederationAuthorizationDenied):
+                await approve_prepared(cfg,org,actor,another.approval_id)
         finally:
             if org is not None:
                 await admin.execute("DELETE FROM public.organizations WHERE id=$1", org)

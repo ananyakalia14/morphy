@@ -25,6 +25,7 @@ from .bridge import (
 from .codec import FederationError, verify_declared_key_type
 from .envelope import FederationSnapshot, SourceSnapshot, parse_snapshot
 from .plan import FederationPlan
+from .prepared_store import store_prepared, read_prepared_locked
 
 
 class FederationAuthorizationDenied(ValueError):
@@ -168,7 +169,7 @@ def _assert_same_access(before,after):
 
 
 async def prepare_for_approval(config,org_id:UUID,actor_id:UUID,plan:FederationPlan,*,adapter_factory=_default_adapter_factory):
-    """Reflect and persist an unapproved hash; no rows or approval by the model."""
+    """Reflect and atomically seal an unapproved snapshot; no source rows."""
     _staging_guard()
     try:
         _validate_identity(org_id,actor_id,plan)
@@ -188,6 +189,7 @@ async def prepare_for_approval(config,org_id:UUID,actor_id:UUID,plan:FederationP
                         plan.left.table,plan.join.left_column,plan.right.table,plan.join.right_column,
                         snapshot.sources[0].grant_revision,snapshot.sources[1].grant_revision,
                     )
+                    await store_prepared(conn,config.encryption_key,approval_id,snapshot)
                     return PreparedApproval(approval_id,snapshot)
             finally:
                 await conn.close()
@@ -236,4 +238,77 @@ async def authorize_attempt(config,org_id:UUID,actor_id:UUID,snapshot:Federation
         _deny()
     except (asyncpg.PostgresError, asyncpg.InterfaceError, ValueError, TypeError, KeyError, PermissionError, OSError,
             TimeoutError, FederationError, SqlglotError):
+        _deny()
+
+
+def _check_saved_access(accesses, snapshot):
+    for access, saved in zip(accesses, snapshot.sources):
+        if access.fingerprint() != (saved.database_id,saved.dialect,saved.schema,
+                saved.policy_digest,saved.credential_fingerprint,saved.grant_revision):
+            _deny()
+
+
+async def _load_prepared_locked(conn,config,org_id,actor_id,approval_id):
+    if not await conn.fetchval("SELECT id FROM public.organizations WHERE id=$1 FOR UPDATE",org_id):
+        _deny()
+    await conn.execute("SELECT set_config('request.jwt.claim.sub',$1,true)",str(actor_id))
+    row,snapshot = await read_prepared_locked(conn,config.encryption_key,org_id,actor_id,approval_id)
+    _validate_identity(org_id,actor_id,snapshot.plan)
+    accesses = await _load_locked(conn,config,org_id,actor_id,snapshot.plan)
+    _check_saved_access(accesses,snapshot)
+    return row,snapshot
+
+
+def _preview(row,snapshot):
+    # Explicit allowlist (no hashes, credentials, ciphertext or grant revisions).
+    return {"approval_id":str(row["id"]), "expires_at":row["expires_at"],
+            "approved":row["approved_at"] is not None, "plan":snapshot.plan.to_wire()}
+
+
+async def prepared_preview(config,org_id:UUID,actor_id:UUID,approval_id:UUID):
+    """Return only a sanitized preview of a live preparation to its actor."""
+    _staging_guard()
+    try:
+        conn = await api.control(config)
+        try:
+            async with conn.transaction():
+                row,snapshot = await _load_prepared_locked(conn,config,org_id,actor_id,approval_id)
+                await conn.execute("SELECT morphy_private.lock_federation_approval($1,$2,$3,false)",
+                                   org_id,approval_id,snapshot.snapshot_digest())
+                return _preview(row,snapshot)
+        finally:
+            await conn.close()
+    except HTTPException as exc:
+        if exc.status_code == 503:
+            raise
+        _deny()
+    except (asyncpg.PostgresError,asyncpg.InterfaceError,ValueError,TypeError,KeyError,OSError,TimeoutError):
+        _deny()
+
+
+async def approve_prepared(config,org_id:UUID,actor_id:UUID,approval_id:UUID):
+    """Explicit actor action, never a model decision; use only after human preview.
+
+    Recheck stored snapshot and both source bindings under the org lock. No
+    user-provided snapshot/digest is trusted. This does not enqueue a job.
+    """
+    _staging_guard()
+    try:
+        # Check ownership/access before charging; then recheck following quota.
+        await prepared_preview(config,org_id,actor_id,approval_id)
+        await quota.enforce_federation(config,org_id,actor_id,"federation_approval")
+        conn = await api.control(config)
+        try:
+            async with conn.transaction():
+                row,snapshot = await _load_prepared_locked(conn,config,org_id,actor_id,approval_id)
+                result = await conn.fetchval("SELECT morphy_private.approve_federation_snapshot($1,$2,$3)",
+                                             org_id,approval_id,snapshot.snapshot_digest())
+                return {"approval_id":str(result),"approved":True}
+        finally:
+            await conn.close()
+    except HTTPException as exc:
+        if exc.status_code in (429,503):
+            raise
+        _deny()
+    except (asyncpg.PostgresError,asyncpg.InterfaceError,ValueError,TypeError,KeyError,OSError,TimeoutError):
         _deny()
