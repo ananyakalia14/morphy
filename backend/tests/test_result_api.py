@@ -64,7 +64,7 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
     except ImportError:
         store_module=None
     dsn=os.environ["MORPHY_INTEGRATION_DSN"]
-    actor,outsider=uuid4(),uuid4()
+    actor,outsider,reviewer=uuid4(),uuid4(),uuid4()
     cfg=SimpleNamespace(control_dsn=dsn,encryption_key=b"j"*32,target_hosts=frozenset())
     key=b"r"*32
     async def setup():
@@ -80,8 +80,13 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
                 if await conn.fetchval("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=$1)",client_role):
                     for privilege in ('SELECT','INSERT','UPDATE','DELETE'):
                         assert not await conn.fetchval("SELECT has_table_privilege($1::name,'morphy_private.privacy_release_reviews',$2::text)",client_role,privilege)
+            assert await conn.fetchval("SELECT relrowsecurity FROM pg_class WHERE oid='morphy_private.release_review_attestations'::regclass")
+            for client_role in ('anon','authenticated','service_role'):
+                if await conn.fetchval("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=$1)",client_role):
+                    for privilege in ('SELECT','INSERT','UPDATE','DELETE'):
+                        assert not await conn.fetchval("SELECT has_table_privilege($1::name,'morphy_private.release_review_attestations',$2::text)",client_role,privilege)
             async with conn.transaction():
-                for user in (actor,outsider):
+                for user in (actor,outsider,reviewer):
                     await conn.execute("INSERT INTO auth.users(id) VALUES($1)",user)
                     await conn.execute("INSERT INTO public.profiles(id,username,display_name) VALUES($1,$2,'Result fixture')",
                                        user,"res_"+user.hex[:16])
@@ -89,6 +94,7 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
                 org=await conn.fetchval("SELECT public.create_workspace('Result fixture')")
                 db=await conn.fetchval("SELECT public.register_database($1,'CSV fixture','sqlite')",org)
                 role=await conn.fetchval("SELECT role_id FROM public.memberships WHERE org_id=$1 AND user_id=$2",org,actor)
+                await conn.execute("INSERT INTO public.memberships(org_id,user_id,role_id) VALUES($1,$2,$3)",org,reviewer,role)
                 await conn.execute("SELECT public.save_permission($1,$2,$3,NULL,'QUERY_ONLY',$4::jsonb,'[]')",org,db,role,'{"records":["name","amount"]}')
                 await conn.execute("INSERT INTO morphy_private.connection_secrets VALUES($1,$2,'csv-v1')",
                     db,encrypt_uri("name,amount\n=1+1,20\n",cfg.encryption_key,db))
@@ -131,6 +137,14 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
     monkeypatch.setenv("MORPHY_RESULTS_ENABLED","1")
     monkeypatch.setenv("MORPHY_RESULT_PREVIEW_STAGING","1")
     monkeypatch.setenv("MORPHY_RELEASE_REVIEW_STAGING","1")
+    monkeypatch.setenv("MORPHY_RELEASE_ATTESTATION_STAGING","1")
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    reviewer_key=Ed25519PrivateKey.generate()
+    proposer_key=Ed25519PrivateKey.generate()
+    monkeypatch.setenv("MORPHY_RELEASE_REVIEWER_KEYS",json.dumps({
+        f"{org}:{reviewer}":base64.b64encode(reviewer_key.public_key().public_bytes_raw()).decode(),
+        f"{org}:{actor}":base64.b64encode(proposer_key.public_key().public_bytes_raw()).decode(),
+    }))
     monkeypatch.setenv("MORPHY_RESULT_ROOT",str(tmp_path))
     monkeypatch.setenv("MORPHY_RESULT_KEY",base64.urlsafe_b64encode(key).decode())
     if store_module is None:
@@ -203,10 +217,39 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
             assert client.put(review,params=params,json=proposal).status_code==404
             assert client.post(review+"/revoke",params=params,json={"expected_revision":1}).status_code==404
             current[0]=actor
+            assert client.post(review+"/challenge",params=params).status_code==404
+            current[0]=outsider
+            assert client.post(review+"/challenge",params=params).status_code==404
+            current[0]=reviewer
+            assert client.get(route,params=params).status_code==404
+            challenge=client.post(review+"/challenge",params=params)
+            assert challenge.status_code==200,challenge.text
+            token=challenge.json()["challenge"]
+            raw=base64.b64decode(token)
+            assert json.loads(raw)["reviewer_id"]==str(reviewer)
+            assert json.loads(raw)["release_enabled"] is False
+            proof={"challenge":token,"signature":base64.b64encode(reviewer_key.sign(raw)).decode()}
+            bad={**proof,"signature":base64.b64encode(b"x"*64).decode()}
+            assert client.post(review+"/attest",params=params,json=bad).status_code==422
+            attested=client.post(review+"/attest",params=params,json=proof)
+            assert attested.status_code==200,attested.text
+            assert attested.json()=={"status":"attested","revision":1,"release_enabled":False}
+            assert client.post(review+"/attest",params=params,json=proof).status_code==409
+            current[0]=actor
+            assert client.get(preview,params=params).content==safe.content
             revoked=client.post(review+"/revoke",params=params,json={"expected_revision":1})
             assert revoked.status_code==200,revoked.text
             assert revoked.json()["status"]=="revoked" and revoked.json()["revision"]==2
             assert client.put(review,params=params,json={**proposal,"expected_revision":1}).status_code==409
+            current[0]=reviewer
+            assert client.post(review+"/attest",params=params,json=proof).status_code==404
+            current[0]=actor
+            again=client.put(review,params=params,json={**proposal,"expected_revision":2})
+            assert again.status_code==200,again.text
+            assert again.json()["revision"]==3
+            current[0]=reviewer
+            assert client.post(review+"/attest",params=params,json=proof).status_code==422
+            current[0]=actor
             assert client.get(preview,params=params).headers["x-morphy-privacy-receipt-id"]==receipt_id
             assert client.get(receipt_route,params={"org_id":str(uuid4())}).status_code==404
             assert client.get(f"/api/v2/jobs/{jid}/privacy-receipts/{uuid4()}",params=params).status_code==404
@@ -271,7 +314,7 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
                         await conn.execute("DELETE FROM morphy_private.result_cleanup_queue WHERE object_key=$1",obj)
                 finally: await conn.close()
             asyncio.run(remove_fixture_ticket())
-        asyncio.run(execute("DELETE FROM auth.users WHERE id=ANY($1::uuid[])",[actor,outsider]))
+        asyncio.run(execute("DELETE FROM auth.users WHERE id=ANY($1::uuid[])",[actor,outsider,reviewer]))
 
 
 

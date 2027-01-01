@@ -34,6 +34,8 @@ from .engine.mcp_validation import router as mcp_validation_router
 app.include_router(mcp_validation_router)
 from .engine.release_review_api import router as release_review_router
 app.include_router(release_review_router)
+from .engine.release_attestation_api import router as release_attestation_router
+app.include_router(release_attestation_router)
 log = logging.getLogger("morphy")
 SCHEMA = {
     "orders": {"id": "INT", "customer_id": "INT", "product": "TEXT",
