@@ -131,3 +131,7 @@ Limits are 1 MB per upload, 20,000 rows, 64 flat columns and 16 MB declared expa
 ## Frozen v1 contract and examples
 
 See [contracts/README.md](contracts/README.md), [generated OpenAPI snapshot](contracts/openapi.v1.json), and [synthetic response fixtures](contracts/fixtures.v1.json). This records the shipped v1 surface, not proposed v2 endpoints.
+
+### External result privacy preview (staging draft)
+
+See [privacy result preview contract](contracts/privacy-result-preview.md). This separately gated preview currently withholds all real result data; existing result/export routes remain unchanged. Not exposed through MCP.

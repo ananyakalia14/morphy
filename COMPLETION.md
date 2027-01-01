@@ -50,3 +50,7 @@ The supported live PostgreSQL query subset is SELECTs, joins, aggregates, non-re
 ## Request-scoped literal tokenization (draft)
 
 - Synthetic hosted evaluator can tokenize its built-in fictional customer names, restore exact equality filter literals locally and run the existing governed compiler. See [tokenization contract](docs/contracts/privacy-literal-alpha.md). No live provider routing or customer-data masking is enabled.
+
+## External result privacy projection (draft)
+
+- Staged result preview shares existing artifact authorization and revocation checks, defaults to withholding all real values until trusted classification/lineage and egress approvals exist. Synthetic positional numeric projection tested. See [contract](docs/contracts/privacy-result-preview.md).

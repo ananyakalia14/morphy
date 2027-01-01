@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlglot.errors import SqlglotError
 from starlette.concurrency import run_in_threadpool
 
-from . import api, job_auth, jobs_api, export_codec, quota
+from . import api, job_auth, jobs_api, export_codec, quota, privacy_results
 
 router = APIRouter(prefix="/api/v2", tags=["Private results"], route_class=api.EngineRoute)
 HEADERS = {"Cache-Control":"private, no-store", "Pragma":"no-cache",
@@ -147,6 +147,37 @@ async def get_result(job_id:UUID,org_id:UUID,_=Depends(enabled),
     finally:
         await conn.close()
     return Response(payload,media_type="application/json",headers=HEADERS)
+
+
+def privacy_preview_enabled():
+    enabled()
+    if os.getenv("MORPHY_RESULT_PREVIEW_STAGING")!="1" or os.getenv("VERCEL"):
+        raise HTTPException(503,"External result privacy preview is disabled.")
+
+
+@router.get("/jobs/{job_id}/privacy-preview")
+async def privacy_preview(job_id:UUID,org_id:UUID,_=Depends(privacy_preview_enabled),
+                          actor=Depends(api.identity),config=Depends(api.settings)):
+    # Exactly the same authorization, integrity, quota and revocation checks
+    # as ordinary result reads. No external client can supply classifications.
+    row,prepared=await initial_manifest(config,actor,org_id,job_id)
+    payload=await checked_bytes(row)
+    try:
+        # No trusted output lineage/classification is installed yet. Fail
+        # closed for all real results; do not use labels as provenance.
+        safe=await run_in_threadpool(privacy_results.protect_result,payload)
+    except (export_codec.ExportError,privacy_results.ResultPrivacyError):
+        raise HTTPException(502,"Invalid result envelope.") from None
+    conn=await api.control(config)
+    try:
+        async with conn.transaction():
+            await final_check(conn,config,actor,org_id,job_id,row,prepared)
+            await audit(conn,org_id,actor,"job.result_privacy_preview",job_id)
+    finally:
+        await conn.close()
+    return Response(safe.body,media_type="application/json",headers={**HEADERS,
+        "X-Morphy-Privacy-Policy":safe.policy_version,
+        "X-Morphy-Privacy-SHA256":safe.sha256})
 
 
 class ExportRequest(BaseModel):

@@ -38,6 +38,14 @@ def test_invalid_envelopes_and_duplicate_parquet():
         export_codec.parquet_bytes(["a","a"],[[1,2]])
 
 
+def test_privacy_preview_disabled_by_default(monkeypatch):
+    monkeypatch.setenv("MORPHY_JOBS_ENABLED","1")
+    monkeypatch.setenv("MORPHY_RESULTS_ENABLED","1")
+    monkeypatch.delenv("MORPHY_RESULT_PREVIEW_STAGING",raising=False)
+    with TestClient(app) as client:
+        assert client.get(f"/api/v2/jobs/{uuid4()}/privacy-preview",params={"org_id":str(uuid4())}).status_code==503
+
+
 def test_results_disabled(monkeypatch):
     monkeypatch.setenv("MORPHY_JOBS_ENABLED","1")
     monkeypatch.delenv("MORPHY_RESULTS_ENABLED",raising=False)
@@ -109,6 +117,7 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
         finally: await conn.close()
     monkeypatch.setenv("MORPHY_JOBS_ENABLED","1")
     monkeypatch.setenv("MORPHY_RESULTS_ENABLED","1")
+    monkeypatch.setenv("MORPHY_RESULT_PREVIEW_STAGING","1")
     monkeypatch.setenv("MORPHY_RESULT_ROOT",str(tmp_path))
     monkeypatch.setenv("MORPHY_RESULT_KEY",base64.urlsafe_b64encode(key).decode())
     if store_module is None:
@@ -141,6 +150,13 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
             assert r.status_code==200,r.text
             assert r.json()["rows"]==[["=1+1",20]]
             assert "no-store" in r.headers["cache-control"]
+            preview=f"/api/v2/jobs/{jid}/privacy-preview"
+            safe=client.get(preview,params=params)
+            assert safe.status_code==200,safe.text
+            assert safe.json()=={"status":"withheld","columns":[],"rows":[]}
+            assert safe.headers["x-morphy-privacy-sha256"]==hashlib.sha256(safe.content).hexdigest()
+            assert "no-store" in safe.headers["cache-control"]
+            assert client.get(preview,params={"org_id":str(uuid4())}).status_code==404
             assert client.get(route,params={"org_id":str(uuid4())}).status_code==404
             request={"org_id":str(org),"job_id":str(jid),"format":"csv"}
             r=client.post("/api/v2/exports",json=request)
@@ -159,6 +175,7 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
             import pyarrow.parquet as pq
             assert pq.read_table(io.BytesIO(p.content)).to_pydict()=={"name":["=1+1"],"amount":[20]}
             current[0]=outsider
+            assert client.get(preview,params=params).status_code==404
             assert client.get(route,params=params).status_code==404
             assert client.get(download,params=params).status_code==404
             assert client.post("/api/v2/exports",json=request).status_code==404
@@ -167,6 +184,7 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
             original=artifact.read_bytes()
             artifact.write_bytes(original[:-1]+bytes([original[-1]^1]))
             assert client.get(route,params=params).status_code==502
+            assert client.get(preview,params=params).status_code==502
             artifact.write_bytes(original)
             # Revoke after the artifact has been decrypted, before final authorization.
             original_checked=result_api.checked_bytes
@@ -175,6 +193,7 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
                 await execute("DELETE FROM public.database_permissions WHERE database_id=$1",db)
                 return data
             monkeypatch.setattr(result_api,"checked_bytes",revoke_after_read)
+            assert client.get(preview,params=params).status_code==404
             assert client.get(download,params=params).status_code==404
             assert client.get(route,params=params).status_code==404
             monkeypatch.setattr(result_api,"checked_bytes",original_checked)
@@ -183,6 +202,7 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
             asyncio.run(awaitable)
             asyncio.run(execute("UPDATE morphy_private.result_manifests SET created_at=clock_timestamp()-interval '2 hours',expires_at=clock_timestamp()-interval '1 hour' WHERE job_id=$1",jid))
             assert client.get(route,params=params).status_code==404
+            assert client.get(preview,params=params).status_code==404
             assert client.get(download,params=params).status_code==404
     finally:
         app.dependency_overrides.clear();app.dependency_overrides.update(previous)
