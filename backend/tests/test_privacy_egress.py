@@ -73,3 +73,19 @@ def test_wire_receipt_and_zero_dispatch_on_block(monkeypatch):
     assert events[-1].payload_sha256==sha256(requests[0]).hexdigest()
     assert events[-1].payload_bytes==len(requests[0])
     assert "fixture-secret" not in repr(events)
+
+
+@pytest.mark.parametrize("text,category",[
+    ("Synthetic SSN 000-00-0000","ssn_like"),
+    ("Synthetic ID 000000000","ssn_like"),
+    ("Branch TEST0000001","ifsc_like"),
+    ("Pay fixture@okaxis","upi_handle"),
+    ("GSTIN 22AAAAA0000A1Z5","gstin_like"),
+    ("Key AKIA0000000000000000","secret"),
+    ("Bot xoxb-fixture000000","secret"),
+    ("\u0410AAAA0000A","pan_like"),
+])
+def test_independent_audit_patterns_block(text,category):
+    assert category in inspect_text(text)
+    with pytest.raises(EgressBlocked):
+        prepare_egress(envelope(text))

@@ -22,7 +22,21 @@ def _pattern(value):
 
 
 def _contains(text, value):
-    return bool(_pattern(_normalized(value).casefold()).search(_normalized(text).casefold()))
+    return _normalized(value).casefold() in _normalized(text).casefold()
+
+
+def _contains_metadata(text,value):
+    # Generated schema aliases can contain incidental hash substrings. Treat
+    # underscores as separators while never relying on this for user questions.
+    return bool(re.search(r"(?<![^\W_])"+re.escape(_normalized(value).casefold())+r"(?![^\W_])",
+                          _normalized(text).casefold()))
+
+
+def _without_tokens(text,tokens):
+    # Only erase exact tokens issued locally for this request from the scan.
+    for token in tokens:
+        text=text.replace(token," ")
+    return text
 
 
 @dataclass(frozen=True)
@@ -38,14 +52,15 @@ class LiteralMask:
     def verify_messages(self, messages):
         for message in messages:
             content = message["content"]
-            if any(_contains(content, v) for v in self.sensitive_values):
+            scan=_contains if message["role"]=="user" else _contains_metadata
+            if any(scan(_without_tokens(content,(t for t,_ in self.mapping)), v) for v in self.sensitive_values):
                 raise MaskingError()
             if inspect_text(content):
                 raise MaskingError()
 
     def validate_candidate(self, sql):
         if (not isinstance(sql, str) or sql.casefold().count(PREFIX) != self.count
-            or any(_contains(sql, v) for v in self.sensitive_values)):
+            or any(_contains_metadata(_without_tokens(sql,(t for t,_ in self.mapping)), v) for v in self.sensitive_values)):
             raise MaskingError()
 
     def restore(self, sql):
@@ -65,7 +80,11 @@ class LiteralMask:
             values = dict(self.mapping)
             seen = set()
             for literal in tree.find_all(exp.Literal):
-                if not literal.is_string or PREFIX not in literal.this.casefold():
+                if not literal.is_string:
+                    continue
+                if PREFIX not in literal.this.casefold():
+                    if any(_contains(literal.this,v) for v in self.sensitive_values):
+                        raise MaskingError()
                     continue
                 token = literal.this
                 if token not in values or token in seen:
@@ -76,7 +95,8 @@ class LiteralMask:
                 parent = predicate.parent
                 while isinstance(parent, (exp.And, exp.Paren)):
                     parent = parent.parent
-                if not isinstance(parent, exp.Where):
+                if (not isinstance(parent, exp.Where) or not isinstance(tree,exp.Select)
+                    or parent.parent is not tree):
                     raise MaskingError()
                 literal.replace(exp.Literal.string(values[token]))
                 seen.add(token)
@@ -118,6 +138,6 @@ def mask_question(question, sensitive_values):
             tokens[value] = PREFIX + token_hex(16).translate(_DIGITS)
         return tokens[value]
     masked = pattern.sub(replace, question)
-    if any(_contains(masked, v) for v in values) or inspect_text(masked):
+    if any(_contains(_without_tokens(masked,tokens.values()), v) for v in values) or inspect_text(masked):
         raise MaskingError()
     return LiteralMask(masked, tuple((token, value) for value, token in tokens.items()), values)

@@ -35,7 +35,7 @@ def test_explicit_positional_numeric_projection_omits_names_and_unapproved_cells
     assert privacy_results.protect_result(data,approved_numeric_positions=(1,))==privacy_results.protect_result(data)
 
 
-@pytest.mark.parametrize("value",["Ada","123",True,None,1234567890,1e20])
+@pytest.mark.parametrize("value",["Ada","123",True,None,123456789,123456789.0,1234567890,1e20])
 def test_approved_column_type_or_sensitive_id_failure_withholds_entire_result(value):
     data=payload(["metric"],[[5],[value]])
     preview=privacy_results.protect_result(data,approved_numeric_positions=(0,),

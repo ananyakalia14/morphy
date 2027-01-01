@@ -39,6 +39,9 @@ def test_exact_filter_restores_quoted_value_without_injection():
     "SELECT id FROM customers WHERE name = '{token}' AND name = '{token}'",
     "SELECT id FROM customers WHERE id = 2",
     "SELECT id FROM customers WHERE name = '{token}' /* {token} */",
+    "SELECT id FROM orders WHERE NOT EXISTS (SELECT 1 FROM customers WHERE name = '{token}')",
+    "SELECT id FROM orders EXCEPT SELECT id FROM orders WHERE name = '{token}'",
+    "WITH c AS (SELECT id FROM customers WHERE name = '{token}') SELECT id FROM c",
 ])
 def test_unsafe_token_uses_rejected(template):
     mask = mask_question("Orders for Ada", ("Ada",))
@@ -47,7 +50,7 @@ def test_unsafe_token_uses_rejected(template):
 
 
 @pytest.mark.parametrize("question", [
-    "Orders for ADA", "Orders for Ａｄａ", "Orders for A\u200bda",
+    "Orders for ADA", "Orders for Ａｄａ", "Orders for A\u200bda", "Orders for Ada_Smith", "Orders for AdaSmith",
     "Orders for Ada and fixture@example.invalid", "password: synthetic-value",
     "Orders for morphy_mask_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 ])

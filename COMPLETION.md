@@ -66,3 +66,7 @@ The supported live PostgreSQL query subset is SELECTs, joins, aggregates, non-re
 - Optional local MCP job status and withheld-only preview/receipt tools require exact operator-approved workspace/source/job triples and existing actor authorization. Raw data, SQL submission, execution and exports remain unavailable. See [MCP contract](docs/contracts/mcp-local-alpha.md).
 
 - Optional MCP `validate_query` compiles a bounded draft under current source authorization and mandatory quota, then rechecks policy under lock. No execution or approval grant; no migration.
+
+## Independent privacy audit hardening (draft)
+
+- Hardened synthetic egress patterns, compound known-value rejection, outer-WHERE-only token restoration and nine-digit numeric identifier withholding. See [audit hardening contract](docs/contracts/privacy-adversarial-hardening.md). Real result release remains disabled.
