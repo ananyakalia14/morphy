@@ -42,8 +42,10 @@ def test_privacy_preview_disabled_by_default(monkeypatch):
     monkeypatch.setenv("MORPHY_JOBS_ENABLED","1")
     monkeypatch.setenv("MORPHY_RESULTS_ENABLED","1")
     monkeypatch.delenv("MORPHY_RESULT_PREVIEW_STAGING",raising=False)
+    monkeypatch.delenv("MORPHY_RELEASE_REVIEW_STAGING",raising=False)
     with TestClient(app) as client:
         assert client.get(f"/api/v2/jobs/{uuid4()}/privacy-preview",params={"org_id":str(uuid4())}).status_code==503
+        assert client.get(f"/api/v2/jobs/{uuid4()}/release-review",params={"org_id":str(uuid4())}).status_code==503
 
 
 def test_results_disabled(monkeypatch):
@@ -73,6 +75,11 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
                 if await conn.fetchval("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=$1)",role):
                     for privilege in ('SELECT','INSERT','UPDATE','DELETE'):
                         assert not await conn.fetchval("SELECT has_table_privilege($1::name,'morphy_private.result_privacy_receipts',$2::text)",role,privilege)
+            assert await conn.fetchval("SELECT relrowsecurity FROM pg_class WHERE oid='morphy_private.privacy_release_reviews'::regclass")
+            for client_role in ('anon','authenticated','service_role'):
+                if await conn.fetchval("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=$1)",client_role):
+                    for privilege in ('SELECT','INSERT','UPDATE','DELETE'):
+                        assert not await conn.fetchval("SELECT has_table_privilege($1::name,'morphy_private.privacy_release_reviews',$2::text)",client_role,privilege)
             async with conn.transaction():
                 for user in (actor,outsider):
                     await conn.execute("INSERT INTO auth.users(id) VALUES($1)",user)
@@ -123,6 +130,7 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
     monkeypatch.setenv("MORPHY_JOBS_ENABLED","1")
     monkeypatch.setenv("MORPHY_RESULTS_ENABLED","1")
     monkeypatch.setenv("MORPHY_RESULT_PREVIEW_STAGING","1")
+    monkeypatch.setenv("MORPHY_RELEASE_REVIEW_STAGING","1")
     monkeypatch.setenv("MORPHY_RESULT_ROOT",str(tmp_path))
     monkeypatch.setenv("MORPHY_RESULT_KEY",base64.urlsafe_b64encode(key).decode())
     if store_module is None:
@@ -179,6 +187,26 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
             assert receipt.json()["response_sha256"]==hashlib.sha256(safe.content).hexdigest()
             assert receipt.json()["event"]=="preview_prepared" and receipt.json()["disposition"]=="withheld"
             assert "no-store" in receipt.headers["cache-control"]
+            review=f"/api/v2/jobs/{jid}/release-review"
+            proposal={"expected_revision":0,"output_positions":[1],"request_row_cardinality":True}
+            assert client.get(review,params=params).json()["status"]=="not_configured"
+            assert client.put(review,params=params,json={**proposal,"output_positions":[0]}).status_code==422
+            assert client.put(review,params=params,json={**proposal,"output_positions":[True]}).status_code==422
+            proposed=client.put(review,params=params,json=proposal)
+            assert proposed.status_code==200,proposed.text
+            assert proposed.json()=={"status":"proposed","revision":1,"release_enabled":False,
+                                     "requires_independent_approval":True}
+            assert client.put(review,params=params,json=proposal).status_code==409
+            assert client.get(preview,params=params).content==safe.content
+            current[0]=outsider
+            assert client.get(review,params=params).status_code==404
+            assert client.put(review,params=params,json=proposal).status_code==404
+            assert client.post(review+"/revoke",params=params,json={"expected_revision":1}).status_code==404
+            current[0]=actor
+            revoked=client.post(review+"/revoke",params=params,json={"expected_revision":1})
+            assert revoked.status_code==200,revoked.text
+            assert revoked.json()["status"]=="revoked" and revoked.json()["revision"]==2
+            assert client.put(review,params=params,json={**proposal,"expected_revision":1}).status_code==409
             assert client.get(preview,params=params).headers["x-morphy-privacy-receipt-id"]==receipt_id
             assert client.get(receipt_route,params={"org_id":str(uuid4())}).status_code==404
             assert client.get(f"/api/v2/jobs/{jid}/privacy-receipts/{uuid4()}",params=params).status_code==404
