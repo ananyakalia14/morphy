@@ -43,9 +43,12 @@ def test_privacy_preview_disabled_by_default(monkeypatch):
     monkeypatch.setenv("MORPHY_RESULTS_ENABLED","1")
     monkeypatch.delenv("MORPHY_RESULT_PREVIEW_STAGING",raising=False)
     monkeypatch.delenv("MORPHY_RELEASE_REVIEW_STAGING",raising=False)
+    monkeypatch.delenv("MORPHY_RELEASE_DRY_RUN_STAGING",raising=False)
     with TestClient(app) as client:
         assert client.get(f"/api/v2/jobs/{uuid4()}/privacy-preview",params={"org_id":str(uuid4())}).status_code==503
         assert client.get(f"/api/v2/jobs/{uuid4()}/release-review",params={"org_id":str(uuid4())}).status_code==503
+        assert client.post(f"/api/v2/jobs/{uuid4()}/release-review/dry-run",params={"org_id":str(uuid4())},
+                           json={"expected_revision":1}).status_code==503
 
 
 def test_results_disabled(monkeypatch):
@@ -85,6 +88,11 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
                 if await conn.fetchval("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=$1)",client_role):
                     for privilege in ('SELECT','INSERT','UPDATE','DELETE'):
                         assert not await conn.fetchval("SELECT has_table_privilege($1::name,'morphy_private.release_review_attestations',$2::text)",client_role,privilege)
+            assert await conn.fetchval("SELECT relrowsecurity FROM pg_class WHERE oid='morphy_private.privacy_release_gate_attempts'::regclass")
+            for client_role in ('anon','authenticated','service_role'):
+                if await conn.fetchval("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=$1)",client_role):
+                    for privilege in ('SELECT','INSERT','UPDATE','DELETE'):
+                        assert not await conn.fetchval("SELECT has_table_privilege($1::name,'morphy_private.privacy_release_gate_attempts',$2::text)",client_role,privilege)
             async with conn.transaction():
                 for user in (actor,outsider,reviewer):
                     await conn.execute("INSERT INTO auth.users(id) VALUES($1)",user)
@@ -97,7 +105,7 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
                 await conn.execute("INSERT INTO public.memberships(org_id,user_id,role_id) VALUES($1,$2,$3)",org,reviewer,role)
                 await conn.execute("SELECT public.save_permission($1,$2,$3,NULL,'QUERY_ONLY',$4::jsonb,'[]')",org,db,role,'{"records":["name","amount"]}')
                 await conn.execute("INSERT INTO morphy_private.connection_secrets VALUES($1,$2,'csv-v1')",
-                    db,encrypt_uri("name,amount\n=1+1,20\n",cfg.encryption_key,db))
+                    db,encrypt_uri("name,amount\n"+"=1+1,20\n"*5,cfg.encryption_key,db))
                 return org,db,role
         finally: await conn.close()
     org,db,role=asyncio.run(setup())
@@ -114,7 +122,7 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
             # Synthetic fixture (not a worker write test): exact storage wire
             # format, including authenticated nonce/cipher/tag and metadata.
             obj=f"results/{uuid4()}.enc"
-            payload=json.dumps({"columns":["name","amount"],"rows":[["=1+1",20]],"row_count":1}).encode()
+            payload=json.dumps({"columns":["name","amount"],"rows":[["=1+1",20]]*5,"row_count":5}).encode()
             nonce=os.urandom(12)
             aad=result_api.result_aad({"org_id":org,"id":jid,"object_key":obj,"manifest_epoch":j["lease_epoch"]})
             blob=nonce+AESGCM(key).encrypt(nonce,payload,aad)
@@ -138,6 +146,7 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
     monkeypatch.setenv("MORPHY_RESULT_PREVIEW_STAGING","1")
     monkeypatch.setenv("MORPHY_RELEASE_REVIEW_STAGING","1")
     monkeypatch.setenv("MORPHY_RELEASE_ATTESTATION_STAGING","1")
+    monkeypatch.setenv("MORPHY_RELEASE_DRY_RUN_STAGING","1")
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     reviewer_key=Ed25519PrivateKey.generate()
     proposer_key=Ed25519PrivateKey.generate()
@@ -175,7 +184,7 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
             obj=asyncio.run(publish(jid))
             r=client.get(route,params=params)
             assert r.status_code==200,r.text
-            assert r.json()["rows"]==[["=1+1",20]]
+            assert r.json()["rows"]==[["=1+1",20]]*5
             assert "no-store" in r.headers["cache-control"]
             from app.engine import privacy_assessment
             original_assess=privacy_assessment.assess_query
@@ -211,6 +220,8 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
             assert proposed.json()=={"status":"proposed","revision":1,"release_enabled":False,
                                      "requires_independent_approval":True}
             assert client.put(review,params=params,json=proposal).status_code==409
+            dry_run=review+"/dry-run"
+            assert client.post(dry_run,params=params,json={"expected_revision":1}).status_code==404
             assert client.get(preview,params=params).content==safe.content
             current[0]=outsider
             assert client.get(review,params=params).status_code==404
@@ -235,12 +246,24 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
             assert attested.status_code==200,attested.text
             assert attested.json()=={"status":"attested","revision":1,"release_enabled":False}
             assert client.post(review+"/attest",params=params,json=proof).status_code==409
+            assert client.post(dry_run,params=params,json={"expected_revision":1}).status_code==404
             current[0]=actor
+            # The actual signed review is not a release grant. The dry run
+            # independently rechecks the current key, authorization and bytes.
+            key_registry=os.environ["MORPHY_RELEASE_REVIEWER_KEYS"]
+            monkeypatch.setenv("MORPHY_RELEASE_REVIEWER_KEYS","{}")
+            assert client.post(dry_run,params=params,json={"expected_revision":1}).status_code==404
+            monkeypatch.setenv("MORPHY_RELEASE_REVIEWER_KEYS",key_registry)
+            evaluated=client.post(dry_run,params=params,json={"expected_revision":1})
+            assert evaluated.status_code==200,evaluated.text
+            assert evaluated.json()=={"status":"dry_run_passed","revision":1,"release_enabled":False}
+            assert client.post(dry_run,params=params,json={"expected_revision":1}).status_code==409
             assert client.get(preview,params=params).content==safe.content
             revoked=client.post(review+"/revoke",params=params,json={"expected_revision":1})
             assert revoked.status_code==200,revoked.text
             assert revoked.json()["status"]=="revoked" and revoked.json()["revision"]==2
             assert client.put(review,params=params,json={**proposal,"expected_revision":1}).status_code==409
+            assert client.post(dry_run,params=params,json={"expected_revision":1}).status_code==404
             current[0]=reviewer
             assert client.post(review+"/attest",params=params,json=proof).status_code==404
             current[0]=actor
@@ -264,13 +287,13 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
             download=f"/api/v2/exports/{eid}/download"
             r=client.get(download,params=params)
             assert r.status_code==200,r.text
-            assert list(csv.reader(io.StringIO(r.text)))==[["name","amount"],["'=1+1","20"]]
+            assert list(csv.reader(io.StringIO(r.text)))==[["name","amount"]]+[["'=1+1","20"]]*5
             p=client.post("/api/v2/exports",json={**request,"format":"parquet"})
             assert p.status_code==201,p.text
             p=client.get(f"/api/v2/exports/{p.json()['id']}/download",params=params)
             assert p.status_code==200,p.text
             import pyarrow.parquet as pq
-            assert pq.read_table(io.BytesIO(p.content)).to_pydict()=={"name":["=1+1"],"amount":[20]}
+            assert pq.read_table(io.BytesIO(p.content)).to_pydict()=={"name":["=1+1"]*5,"amount":[20]*5}
             current[0]=outsider
             assert client.get(receipt_route,params=params).status_code==404
             assert client.get(preview,params=params).status_code==404
