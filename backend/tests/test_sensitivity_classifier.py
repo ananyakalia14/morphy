@@ -124,6 +124,17 @@ def test_admin_overrides_international_ids_and_multilingual_metadata():
     assert classify_field("t", "v", "text", samples=["-----BEGIN PRIVATE KEY-----"]).category == SensitivityCategory.AUTH_CREDENTIAL
     assert classify_field("t", "v", "text", samples=["xoxb-0000000000-SYNTHETIC"]).category == SensitivityCategory.AUTH_CREDENTIAL
 
-    # Multilingual column metadata names/addresses.
-    for col in ("nombre", "correo", "telefono", "direccion", "vorname", "nachname", "naam", "pata"):
+    # Multilingual column metadata names/addresses (ASCII, accented Latin, eszett, non-Latin).
+    for col in ("nombre", "correo", "telefono", "direccion", "dirección", "téléphone", "prénom", "straße", "vorname", "nachname", "naam", "pata", "नाम", "पता", "邮箱", "メール", "بريد"):
         assert classify_field("contacts", col, "text").category == SensitivityCategory.PII
+    assert classify_field("contacts", "cédula", "text").category == SensitivityCategory.GOVERNMENT_ID
+    assert classify_field("contacts", "आधार", "text").category == SensitivityCategory.GOVERNMENT_ID
+    assert classify_field("hr", "वेतन", "numeric").category == SensitivityCategory.FINANCIAL
+    assert classify_field("ehr", "निदान", "text").category == SensitivityCategory.HEALTHCARE
+    assert classify_field("auth", "密码", "text").category == SensitivityCategory.AUTH_CREDENTIAL
+    assert classify_field("ops", "confidencial", "text").category == SensitivityCategory.CONFIDENTIAL_ORG
+
+    # Full-width NFKC obfuscated synthetic samples are normalized & detected.
+    assert classify_field("t", "v", "text", samples=["１２３-４５-６７８９"]).category == SensitivityCategory.GOVERNMENT_ID
+    assert classify_field("t", "v", "text", samples=["ＡＡＡＡＡ００００Ａ"]).category == SensitivityCategory.GOVERNMENT_ID
+    assert classify_field("t", "v", "text", samples=["００００ ００００ ０００１"]).category == SensitivityCategory.GOVERNMENT_ID

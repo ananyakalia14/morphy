@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from enum import Enum
 import re
 from typing import Iterable, Mapping
+import unicodedata
 
 MAX_SAMPLE_VALUES = 50
 MAX_SAMPLE_CHARS = 256
@@ -122,6 +123,21 @@ _CAMEL_BOUNDARY_1 = re.compile(r"([a-z0-9])([A-Z])")
 _CAMEL_BOUNDARY_2 = re.compile(r"([A-Z]+)([A-Z][a-z])")
 _TOKEN_SPLIT = re.compile(r"[^a-z0-9]+")
 
+
+def _fold_unicode(text: str) -> str:
+    """Normalize NFKC (full-width ASCII/digits) and strip Cf format controls."""
+    nfkc = unicodedata.normalize("NFKC", text)
+    return "".join(
+        ch for ch in nfkc if unicodedata.category(ch) != "Cf" and not _INVISIBLE_RE.match(ch)
+    )
+
+
+def _fold_latin_diacritics(text: str) -> str:
+    """Fold German eszett and Latin combining accents for metadata matching."""
+    folded = _fold_unicode(text).replace("ß", "ss").replace("ẞ", "SS")
+    decomposed = unicodedata.normalize("NFKD", folded)
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
 # Benign metadata suffixes/flags that indicate non-sensitive operational metadata.
 _BENIGN_SUFFIX_TOKENS = frozenset(
     {
@@ -222,6 +238,8 @@ _EXACT_TOKENS: tuple[tuple[SensitivityCategory, float, str, frozenset[str]], ...
                 "nif",
                 "cpf",
                 "cnpj",
+                "cedula",
+                "dni",
             }
         ),
     ),
@@ -238,6 +256,7 @@ _EXACT_TOKENS: tuple[tuple[SensitivityCategory, float, str, frozenset[str]], ...
                 "icd9",
                 "mrn",
                 "patient",
+                "paciente",
                 "medication",
                 "prescription",
                 "rx",
@@ -268,6 +287,8 @@ _EXACT_TOKENS: tuple[tuple[SensitivityCategory, float, str, frozenset[str]], ...
                 "cardnum",
                 "cardnumber",
                 "salary",
+                "salario",
+                "sueldo",
                 "payroll",
                 "wage",
                 "upi",
@@ -275,6 +296,7 @@ _EXACT_TOKENS: tuple[tuple[SensitivityCategory, float, str, frozenset[str]], ...
                 "balance",
                 "compensation",
                 "bonus",
+                "konto",
             }
         ),
     ),
@@ -318,6 +340,7 @@ _EXACT_TOKENS: tuple[tuple[SensitivityCategory, float, str, frozenset[str]], ...
                 "telefono",
                 "direccion",
                 "nom",
+                "prenom",
                 "adresse",
                 "vorname",
                 "nachname",
@@ -334,6 +357,9 @@ _EXACT_TOKENS: tuple[tuple[SensitivityCategory, float, str, frozenset[str]], ...
         frozenset(
             {
                 "confidential",
+                "confidencial",
+                "confidentiel",
+                "vertraulich",
                 "restricted",
                 "internal",
                 "margin",
@@ -345,6 +371,15 @@ _EXACT_TOKENS: tuple[tuple[SensitivityCategory, float, str, frozenset[str]], ...
             }
         ),
     ),
+)
+
+# Direct substring matches for common non-Latin column labels (Devanagari, CJK, Japanese, Arabic).
+_NON_LATIN_RULES: tuple[tuple[SensitivityCategory, float, str, tuple[str, ...]], ...] = (
+    (SensitivityCategory.AUTH_CREDENTIAL, 0.94, "meta:multilingual_auth", ("पासवर्ड", "密码", "パスワード", "كلمة_المرور")),
+    (SensitivityCategory.GOVERNMENT_ID, 0.92, "meta:multilingual_gov_id", ("आधार", "身份证", "पैन")),
+    (SensitivityCategory.HEALTHCARE, 0.88, "meta:multilingual_healthcare", ("निदान", "रोगी", "病历", "診断")),
+    (SensitivityCategory.FINANCIAL, 0.88, "meta:multilingual_financial", ("वेतन", "薪资", "給与")),
+    (SensitivityCategory.PII, 0.86, "meta:multilingual_pii", ("नाम", "पता", "फोन", "ईमेल", "姓名", "邮箱", "电话", "手机", "地址", "メール", "電話", "住所", "氏名", "بريد", "هاتف", "عنوان")),
 )
 
 _PHRASE_RULES: tuple[tuple[SensitivityCategory, float, str, tuple[str, ...]], ...] = (
@@ -427,7 +462,8 @@ _CARD_CANDIDATE_RE = re.compile(r"\b[0-9]{4}[ -]?[0-9]{4}[ -]?[0-9]{4}[ -]?[0-9]
 
 
 def _normalize_identifier(name: str) -> tuple[str, list[str]]:
-    step1 = _CAMEL_BOUNDARY_1.sub(r"\1_\2", name)
+    folded = _fold_latin_diacritics(name)
+    step1 = _CAMEL_BOUNDARY_1.sub(r"\1_\2", folded)
     step2 = _CAMEL_BOUNDARY_2.sub(r"\1_\2", step1)
     snake = "_".join(t for t in _TOKEN_SPLIT.split(step2.lower()) if t)
     tokens = [t for t in snake.split("_") if t]
@@ -487,7 +523,13 @@ def _detect_metadata(table: str, column: str) -> tuple[dict[SensitivityCategory,
             scores[cat] = weight
         reasons.setdefault(cat, set()).add(reason)
 
-    # 1) Special obfuscation handling for "em@il" / "p_w_d"
+    # 1) Non-Latin multilingual column labels (NFKC-normalized)
+    raw_col_nfkc = _fold_unicode(column)
+    for cat, weight, reason, terms in _NON_LATIN_RULES:
+        if any(term in raw_col_nfkc for term in terms):
+            _bump(cat, weight, reason)
+
+    # 2) Special obfuscation handling for "em@il" / "p_w_d"
     compact_col = re.sub(r"[^a-z0-9]", "", column.lower())
     if "em@il" in column.lower():
         _bump(SensitivityCategory.PII, 0.88, "meta:obfuscated_email")
@@ -556,7 +598,7 @@ def _detect_samples(
         if type(raw) is not str:
             continue
         clipped = raw[:MAX_SAMPLE_CHARS]
-        stripped = _INVISIBLE_RE.sub("", clipped).strip()
+        stripped = _fold_unicode(clipped).strip()
         if stripped:
             clean_values.append(stripped)
 

@@ -43,7 +43,8 @@ from app.engine.sensitivity import (
 - Pure stdlib Python; linear-time regexes only.
 - Sample inspection is strictly opt-in and runs purely in-memory on caller-supplied bounded lists.
 - International & Indian detectors cover: email, Indian `+91` phones, IPv4, PAN-like, Aadhaar-like, GSTIN-like, US SSN-like, UK NINO-like, Canadian SIN-like, IFSC, IBAN, UPI handles, Luhn-valid payment cards, JWT, API keys (`sk_*`, `sk-or-*`, `gsk_*`, `gh*_*`, `xox*`, `AKIA*`), PEM private keys, bcrypt hashes, and healthcare ICD-10 (context-gated).
-- Multilingual metadata tokens cover English plus common Spanish/French/German/Hindi-transliterated PII column names (`nombre`, `correo`, `telefono`, `direccion`, `nom`, `adresse`, `vorname`, `nachname`, `strasse`, `naam`, `pata`).
+- Multilingual metadata tokens cover English plus Spanish/French/German/Hindi-transliterated PII/financial/healthcare/ID/confidential column names (with NFKC + Latin diacritic/`ß` folding: `dirección`, `téléphone`, `prénom`, `straße`, `cédula`, `paciente`, `salario`, `confidencial`, `naam`, `pata`) and common non-Latin labels (Devanagari, CJK, Japanese, Arabic).
+- Sample inspection applies NFKC + `Cf` invisible-character stripping in-memory before pattern matching, catching full-width obfuscated ASCII/digit variants without mutating caller inputs.
 
 ### Recommended Codex Wiring
 1. Run `classify_schema(reflected_schema, overrides=admin_overrides)` locally when preparing a policy-scoped context.
