@@ -46,3 +46,7 @@ The supported live PostgreSQL query subset is SELECTs, joins, aggregates, non-re
 ## Privacy-first egress alpha (draft)
 
 - Local pattern-based outbound blocking and runtime receipt metadata at the synthetic hosted benchmark boundary. No live workspace egress enabled; see [privacy egress contract](docs/contracts/privacy-egress-alpha.md).
+
+## Request-scoped literal tokenization (draft)
+
+- Synthetic hosted evaluator can tokenize its built-in fictional customer names, restore exact equality filter literals locally and run the existing governed compiler. See [tokenization contract](docs/contracts/privacy-literal-alpha.md). No live provider routing or customer-data masking is enabled.
