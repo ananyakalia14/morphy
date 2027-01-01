@@ -107,6 +107,70 @@ def bench_large_schema(num_tables: int = 200, cols_per_table: int = 10) -> dict[
     }
 
 
+def bench_concurrent_connector_reads(concurrency: int = 20, rows: int = 200) -> dict[str, Any]:
+    lines = ["id,region,amount"] + [
+        f"{i},{'APAC' if i % 2 == 0 else 'EMEA'},{i * 2.0:.1f}" for i in range(rows)
+    ]
+    csv_text = "\n".join(lines) + "\n"
+    policy = {
+        "mode": "QUERY_ONLY",
+        "table_columns": {"records": ["id", "region", "amount"]},
+        "row_rules": [{"table": "records", "column": "region", "op": "eq", "value": "APAC"}],
+    }
+
+    async def one() -> int:
+        adapter = SqliteCsvAdapter()
+        lease = CredentialLease(database_id=uuid4(), dialect="sqlite", secret_uri_or_payload=csv_text)
+        await adapter.connect(lease)
+        try:
+            schema = await adapter.reflect_schema()
+            sql = compile_query("SELECT id, amount FROM records", schema, policy, dialect="sqlite")
+            plan = create_compiled_plan(lease, sql, sql_dialect="sqlite")
+            res = await adapter.execute_readonly(plan, ExecutionLimits(max_rows=500, max_bytes=200_000))
+            return res.row_count
+        finally:
+            await adapter.close()
+
+    t0 = time.perf_counter()
+
+    async def run_batch() -> list[int]:
+        return await asyncio.gather(*(one() for _ in range(concurrency)))
+
+    counts = asyncio.run(run_batch())
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+    assert all(c == rows // 2 for c in counts)
+    return {
+        "concurrency": concurrency,
+        "rows_per_source": rows,
+        "elapsed_ms": elapsed_ms,
+        "requests_per_second": round(concurrency / max(elapsed_ms / 1000.0, 1e-6), 1),
+    }
+
+
+def bench_worker_cancel_overhead(iterations: int = 500) -> dict[str, Any]:
+    """Offline micro-benchmark for WorkerCancellationToken subscribe/cancel/cleanup."""
+    from ..jobs.worker import WorkerCancellationToken
+
+    fired = 0
+    t0 = time.perf_counter()
+    for _ in range(iterations):
+        tok = WorkerCancellationToken()
+        unsub = tok.on_cancel(lambda: None)
+        unsub()
+        tok.on_cancel(lambda: None)
+        tok.cancel()
+        if tok.is_cancelled():
+            fired += 1
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 3)
+    return {
+        "mode": "offline_simulated",
+        "iterations": iterations,
+        "cancelled_verified": fired,
+        "elapsed_ms": elapsed_ms,
+        "ops_per_second": round(iterations / max(elapsed_ms / 1000.0, 1e-6), 1),
+    }
+
+
 def bench_sqlite_csv_connector(rows: int = 500, iterations: int = 5) -> dict[str, Any]:
     lines = ["id,region,amount,status"]
     for i in range(rows):
@@ -255,8 +319,10 @@ def run_all_benchmarks() -> dict[str, Any]:
         "classification_accuracy": bench_classification_accuracy(),
         "large_schema": bench_large_schema(),
         "sqlite_csv_connector": bench_sqlite_csv_connector(),
+        "concurrent_connector_reads": bench_concurrent_connector_reads(),
         "query_compile_overhead": bench_query_compile_overhead(),
         "federation_hash_join": bench_federation_join(),
+        "worker_cancel_overhead": bench_worker_cancel_overhead(),
         "mcp_in_memory_overhead": bench_mcp_in_memory_overhead(),
     }
 

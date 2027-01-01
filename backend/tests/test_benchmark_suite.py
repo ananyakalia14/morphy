@@ -12,8 +12,10 @@ def test_benchmark_suite_runs_offline_with_exact_metrics():
         "classification_accuracy",
         "large_schema",
         "sqlite_csv_connector",
+        "concurrent_connector_reads",
         "query_compile_overhead",
         "federation_hash_join",
+        "worker_cancel_overhead",
         "mcp_in_memory_overhead",
     }
     acc = report["classification_accuracy"]
