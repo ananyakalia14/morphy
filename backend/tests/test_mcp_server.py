@@ -201,3 +201,70 @@ def test_preview_wire_contract_matches_backend():
     actual=protect_result(json.dumps({"columns":["name"],"rows":[["synthetic"]],"row_count":1}).encode())
     assert actual.body==_WITHHELD_BODY
     assert actual.sha256==_WITHHELD_DIGEST and actual.policy_version==_PRIVACY_POLICY
+
+
+
+def test_validate_query_scope_and_no_execution(monkeypatch):
+    org,source=uuid4(),uuid4()
+    calls=[]
+    def handler(req):
+        calls.append(req)
+        assert req.method=="POST" and req.url.path=="/api/v2/mcp/validate-query"
+        assert json.loads(req.content)=={"org_id":str(org),"database_id":str(source),"sql":"SELECT amount FROM records"}
+        return httpx.Response(200,json={"status":"policy_validated","requires_human_approval":True,"execution_enabled":False})
+    orig=httpx.AsyncClient
+    monkeypatch.setattr("app.mcp_server.httpx.AsyncClient",lambda **kw:orig(transport=httpx.MockTransport(handler),**kw))
+    c=EngineClient("http://localhost:8000","fixture-token",frozenset({source}),
+                   approved_validation_sources=frozenset({(org,source)}))
+    assert asyncio.run(c.validate_query(str(org),str(source),"SELECT amount FROM records"))=={
+        "status":"policy_validated","requires_human_approval":True,"execution_enabled":False}
+    with pytest.raises(MCPUnavailable):
+        asyncio.run(c.validate_query(str(uuid4()),str(source),"SELECT amount FROM records"))
+    with pytest.raises(MCPUnavailable):
+        asyncio.run(c.validate_query(str(org),str(source),"x"*8001))
+    assert len(calls)==1
+
+
+@pytest.mark.parametrize("unsafe",[
+    {"status":"policy_validated","requires_human_approval":False,"execution_enabled":False},
+    {"status":"policy_validated","requires_human_approval":True,"execution_enabled":True},
+    {"status":"policy_validated","requires_human_approval":True,"execution_enabled":False,"sql":"private"}
+])
+def test_validation_cannot_grant_execution(monkeypatch,unsafe):
+    org,source=uuid4(),uuid4()
+    orig=httpx.AsyncClient
+    monkeypatch.setattr("app.mcp_server.httpx.AsyncClient",lambda **kw:orig(transport=httpx.MockTransport(
+        lambda req:httpx.Response(200,json=unsafe)),**kw))
+    c=EngineClient("http://localhost:8000","fixture-token",frozenset({source}),
+                   approved_validation_sources=frozenset({(org,source)}))
+    with pytest.raises(MCPUnavailable):
+        asyncio.run(c.validate_query(str(org),str(source),"SELECT amount FROM records"))
+
+
+def test_validation_tool_config(monkeypatch):
+    org,source=uuid4(),uuid4()
+    monkeypatch.setenv("MORPHY_MCP_LOCAL_ENABLED","1")
+    monkeypatch.setenv("MORPHY_MCP_USER_TOKEN","fixture-token")
+    monkeypatch.setenv("MORPHY_MCP_SOURCE_IDS",str(source))
+    monkeypatch.delenv("VERCEL",raising=False)
+    monkeypatch.delenv("MORPHY_MCP_RESULT_TOOLS_ENABLED",raising=False)
+    monkeypatch.delenv("MORPHY_MCP_VALIDATION_ENABLED",raising=False)
+    assert not load_client().approved_validation_sources
+    monkeypatch.setenv("MORPHY_MCP_VALIDATION_ENABLED","1")
+    monkeypatch.setenv("MORPHY_MCP_VALIDATION_SOURCES",f"{org}/{source}")
+    assert load_client().approved_validation_sources==frozenset({(org,source)})
+    monkeypatch.setenv("MORPHY_MCP_VALIDATION_SOURCES",f"{org}/{uuid4()}")
+    with pytest.raises(MCPUnavailable):
+        load_client()
+
+
+def test_sdk_validation_tool_listing():
+    from mcp import Client
+    org,source=uuid4(),uuid4()
+    c=EngineClient("http://localhost:8000","fixture-token",frozenset({source}),
+                   approved_validation_sources=frozenset({(org,source)}))
+    async def scenario():
+        async with Client(build_server(c)) as client:
+            listing=await client.list_tools()
+            assert {t.name for t in listing.tools}=={"get_schema","generate_query","validate_query"}
+    asyncio.run(scenario())

@@ -28,6 +28,13 @@ def test_envelope_and_hash_domains():
     assert job_auth.policy_digest(p)==job_auth.policy_digest({**p,"table_columns":{"records":["b","a"]}})
 
 
+def test_mcp_validation_disabled_by_default(monkeypatch):
+    monkeypatch.setenv("MORPHY_JOBS_ENABLED","1")
+    monkeypatch.delenv("MORPHY_MCP_VALIDATION_STAGING",raising=False)
+    with TestClient(app) as client:
+        assert client.post("/api/v2/mcp/validate-query",json={"org_id":str(uuid4()),"database_id":str(uuid4()),"sql":"SELECT 1"}).status_code==503
+
+
 def test_job_feature_off_by_default(monkeypatch):
     monkeypatch.delenv("MORPHY_JOBS_ENABLED",raising=False)
     with TestClient(app) as client:
@@ -76,6 +83,7 @@ def test_live_job_api(monkeypatch):
             await conn.execute("DELETE FROM public.database_permissions WHERE database_id=$1",db)
         finally: await conn.close()
     monkeypatch.setenv("MORPHY_JOBS_ENABLED","1")
+    monkeypatch.setenv("MORPHY_MCP_VALIDATION_STAGING","1")
     monkeypatch.delenv("VERCEL",raising=False)
     current=[actor]
     previous=dict(app.dependency_overrides)
@@ -85,6 +93,16 @@ def test_live_job_api(monkeypatch):
     headers={"Idempotency-Key":"synthetic-job-1"}
     try:
         with TestClient(app) as client:
+            validate="/api/v2/mcp/validate-query"
+            validated=client.post(validate,json=request)
+            assert validated.status_code==200,validated.text
+            assert validated.json()=={"status":"policy_validated","requires_human_approval":True,"execution_enabled":False}
+            assert "no-store" in validated.headers["cache-control"]
+            denied=client.post(validate,json={**request,"sql":"SELECT private_note FROM records"})
+            assert denied.status_code==422 and "private_note" not in denied.text
+            assert client.post(validate,json={**request,"sql":"DELETE FROM records"}).status_code==422
+            assert client.post(validate,json={**request,"org_id":str(uuid4())}).status_code==404
+            assert client.get("/api/v2/jobs",params={"org_id":str(org)}).json()=={"jobs":[]}
             r=client.post("/api/v2/jobs",json=request,headers=headers)
             assert r.status_code==202,r.text
             body=r.json(); jid=body["id"]
@@ -101,12 +119,14 @@ def test_live_job_api(monkeypatch):
             assert b"SELECT amount" not in job.request_ciphertext
             assert asyncio.run(job_auth.verify_job(cfg,job)).plan_hash==job.plan_hash
             current[0]=outsider
+            assert client.post(validate,json=request).status_code==404
             assert client.get(f"/api/v2/jobs/{jid}",params={"org_id":str(org)}).status_code==404
             assert client.post(f"/api/v2/jobs/{jid}/cancel",params={"org_id":str(org)}).status_code==404
             assert client.post("/api/v2/jobs",json=request,headers=headers).status_code==404
             current[0]=actor
             assert client.post(f"/api/v2/jobs/{jid}/cancel",params={"org_id":str(org)}).json()["state"]=="CANCELLED"
             asyncio.run(revoke())
+            assert client.post(validate,json=request).status_code==404
             assert client.get(f"/api/v2/jobs/{jid}",params={"org_id":str(org)}).status_code==404
             assert client.get("/api/v2/jobs",params={"org_id":str(org)}).json()=={"jobs":[]}
             from fastapi import HTTPException

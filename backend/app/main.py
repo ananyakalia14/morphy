@@ -30,6 +30,8 @@ from .engine.federation.api import router as federation_router
 app.include_router(federation_router)
 from .engine.provider_settings import router as provider_settings_router
 app.include_router(provider_settings_router)
+from .engine.mcp_validation import router as mcp_validation_router
+app.include_router(mcp_validation_router)
 log = logging.getLogger("morphy")
 SCHEMA = {
     "orders": {"id": "INT", "customer_id": "INT", "product": "TEXT",

@@ -52,3 +52,24 @@ lineage, human approval and scope design. No production or remote MCP change.
 
 Tests cover the exact backend wire contract, mocked HTTP, invalid authorization
 scope, tampering and the pinned MCP SDK 2.x in-memory protocol.
+
+
+## Optional governed draft validation (staging alpha)
+
+With MORPHY_MCP_VALIDATION_ENABLED=1 and MORPHY_MCP_VALIDATION_SOURCES set to
+comma-separated organization/source UUID pairs (slashes within each pair),
+the local MCP server registers validate_query. Every source must also be
+configured in MORPHY_MCP_SOURCE_IDS. The backend requires jobs enabled and
+MORPHY_MCP_VALIDATION_STAGING=1, blocks Vercel, and enforces a mandatory
+job-submit quota before target metadata reflection.
+
+POST /api/v2/mcp/validate-query accepts org_id, database_id, and a bounded SQL
+draft. It loads actor permissions and target metadata, compiles with the existing
+governed SQL compiler, then rechecks current authorization, credential and policy
+under the organization lock. It audits successful policy validation. It does not
+execute the submitted query, create a job, grant human approval, produce a
+reference to approved SQL, or return compiled SQL/plan hashes/results. Response
+is exactly {"status":"policy_validated","requires_human_approval":true,
+"execution_enabled":false}. Validation is a current-policy check, not proof
+of target execution success or future permission. Remote/federated execution
+and human approval still require separate design. Use synthetic fixture data.

@@ -49,6 +49,7 @@ class EngineClient:
     token:str=field(repr=False)
     source_ids:frozenset[UUID]=field(repr=False)
     approved_jobs:frozenset[tuple[UUID,UUID,UUID]]=field(default_factory=frozenset,repr=False)
+    approved_validation_sources:frozenset[tuple[UUID,UUID]]=field(default_factory=frozenset,repr=False)
 
     def _source(self,source_id:str):
         try:
@@ -111,6 +112,23 @@ class EngineClient:
         return {"sql":result["sql"],"requires_execution":True,
                 "message":"Draft only. Review and execute explicitly in MORPHY."}
 
+
+    async def validate_query(self,org_id:str,source_id:str,sql:str):
+        try:
+            org,source=UUID(org_id),UUID(source_id)
+            if source not in self.source_ids or (org,source) not in self.approved_validation_sources:
+                raise ValueError
+            if not isinstance(sql,str) or not sql.strip() or len(sql)>8000 or len(sql.encode("utf-8"))>32000:
+                raise ValueError
+        except (TypeError,ValueError,AttributeError):
+            raise MCPUnavailable("Validation unavailable.") from None
+        result,_,_=await self._fetch("POST","/api/v2/mcp/validate-query",
+            {"org_id":str(org),"database_id":str(source),"sql":sql},limit=_MAX_PRIVACY_RESPONSE)
+        if (set(result)!={"status","requires_human_approval","execution_enabled"} or
+            result.get("status")!="policy_validated" or result.get("requires_human_approval") is not True or
+            result.get("execution_enabled") is not False):
+            raise MCPUnavailable("Validation unavailable.")
+        return {"status":"policy_validated","requires_human_approval":True,"execution_enabled":False}
 
     def _job(self,org_id,source_id,job_id):
         try:
@@ -194,8 +212,23 @@ def load_client():
                     raise ValueError
                 jobs.append((org,source,job))
             approved=frozenset(jobs)
+        validation=frozenset()
+        if os.getenv("MORPHY_MCP_VALIDATION_ENABLED")=="1":
+            entries=os.environ["MORPHY_MCP_VALIDATION_SOURCES"].split(",")
+            if not 1<=len(entries)<=100:
+                raise ValueError
+            sources=[]
+            for entry in entries:
+                parts=entry.strip().split("/")
+                if len(parts)!=2:
+                    raise ValueError
+                org,source=map(UUID,parts)
+                if source not in ids:
+                    raise ValueError
+                sources.append((org,source))
+            validation=frozenset(sources)
         return EngineClient(_origin(os.getenv("MORPHY_MCP_ENGINE_URL","http://127.0.0.1:8000")),
-                            token,ids,approved)
+                            token,ids,approved,validation)
     except (KeyError,ValueError,TypeError):
         raise MCPUnavailable("Local MCP configuration unavailable.") from None
 
@@ -216,6 +249,12 @@ def build_server(engine):
     async def generate_query(source_id:str,question:str)->dict:
         """Draft, but never execute, SQL for a question on a configured source."""
         return await engine.generate_query(source_id,question)
+
+    if getattr(engine,"approved_validation_sources",None):
+        @server.tool()
+        async def validate_query(org_id:str,source_id:str,sql:str)->dict:
+            """Policy-validate an unexecuted draft. This never grants approval or execution."""
+            return await engine.validate_query(org_id,source_id,sql)
 
     if getattr(engine,"approved_jobs",None):
         @server.tool()
