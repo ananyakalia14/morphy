@@ -10,7 +10,7 @@ import re
 import unicodedata
 from uuid import uuid4
 
-POLICY_VERSION = "egress-alpha-2"
+POLICY_VERSION = "egress-alpha-3"
 _PATTERNS = {
     "email": re.compile(r"(?i)\b[\w.+%-]+@[\w.-]+\.[a-z]{2,}\b"),
     "phone_or_identifier": re.compile(r"(?<!\w)(?:\+?[0-9][ \t().-]*){9,}[0-9](?!\w)"),
@@ -23,10 +23,11 @@ _PATTERNS = {
 }
 
 
-# Selected Cyrillic/Greek lookalikes only, for detection, never rewriting
+# Selected Cyrillic/Greek and small-cap A lookalikes, for detection, never rewriting
 # transmitted content. This is not a general Unicode confusable detector.
 _CONFUSABLES=str.maketrans("АВЕКМНОРСТХУаеорсхуΑΒΕΖΗΙΚΜΝΟΡΤΥΧ",
                           "ABEKMHOPCTXYaeopcxyABEZHIKMNOPTYX")
+_CONFUSABLES[ord("ᴀ")]=ord("A")
 
 
 def _normalized(text):
@@ -63,11 +64,15 @@ def inspect_text(text, *, sensitive_values=()):
     confusable=normalized.translate(_CONFUSABLES)
     codes = {name for name, pattern in _PATTERNS.items()
              if pattern.search(normalized) or pattern.search(confusable)}
-    folded = normalized.casefold()
+    haystacks = (normalized.casefold(), confusable.casefold())
     for value in sensitive_values:
-        if not isinstance(value, str) or not _normalized(value).strip():
+        if not isinstance(value, str):
             raise ValueError("Invalid sensitivity policy.")
-        if _normalized(value).casefold() in folded:
+        known = _normalized(value)
+        if not known.strip():
+            raise ValueError("Invalid sensitivity policy.")
+        needles = (known.casefold(), known.translate(_CONFUSABLES).casefold())
+        if any(needle in haystack for needle in needles for haystack in haystacks):
             codes.add("known_sensitive_value")
     return tuple(sorted(codes))
 

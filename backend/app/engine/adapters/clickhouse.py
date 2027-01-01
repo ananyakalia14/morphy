@@ -337,6 +337,7 @@ class ClickHouseAdapter:
             "SELECT table, name, type FROM system.columns "
             "WHERE database = {db:String} AND table NOT LIKE '.%' "
             "ORDER BY table, position "
+            "LIMIT 4097 "
             "FORMAT JSONCompactEachRow"
         )
         try:
@@ -351,12 +352,18 @@ class ClickHouseAdapter:
             if len(resp.content) > HARD_MAX_BYTES:
                 raise AdapterLimitExceeded("ClickHouse schema metadata exceeded safety limit.")
             schema: dict[str, dict[str, str]] = {}
+            col_count = 0
             for line in resp.text.splitlines():
                 if not line.strip():
                     continue
                 row = _parse_json_line(line)
                 if len(row) != 3:
                     continue
+                col_count += 1
+                if col_count > 4096:
+                    raise AdapterConfigError(
+                        "Use a ClickHouse database with at most 4,096 reflected columns."
+                    )
                 table_name, col_name, col_type = str(row[0]), str(row[1]), str(row[2])
                 schema.setdefault(table_name, {})[col_name] = col_type
             return schema
