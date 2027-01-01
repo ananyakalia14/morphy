@@ -11,6 +11,7 @@ import hashlib
 from dataclasses import dataclass,field
 import json
 import os
+import unicodedata
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -18,6 +19,8 @@ import httpx
 
 _MAX_RESPONSE=2_000_000
 _MAX_PRIVACY_RESPONSE=4096
+_MAX_DISCOVERY_RESPONSE=65536
+_DISCOVERY_DIALECTS=frozenset({'postgres','mysql','mariadb','sqlite'})
 _JOB_STATES=frozenset({'QUEUED','RUNNING','SUCCEEDED','FAILED','CANCELLED'})
 _WITHHELD_BODY=b'{"columns":[],"rows":[],"status":"withheld"}'
 _WITHHELD_DIGEST=hashlib.sha256(_WITHHELD_BODY).hexdigest()
@@ -50,6 +53,7 @@ class EngineClient:
     source_ids:frozenset[UUID]=field(repr=False)
     approved_jobs:frozenset[tuple[UUID,UUID,UUID]]=field(default_factory=frozenset,repr=False)
     approved_validation_sources:frozenset[tuple[UUID,UUID]]=field(default_factory=frozenset,repr=False)
+    approved_discovery_sources:frozenset[tuple[UUID,UUID]]=field(default_factory=frozenset,repr=False)
 
     def _source(self,source_id:str):
         try:
@@ -112,6 +116,65 @@ class EngineClient:
         return {"sql":result["sql"],"requires_execution":True,
                 "message":"Draft only. Review and execute explicitly in MORPHY."}
 
+
+
+    def _discovery_candidates(self,org_id):
+        try:
+            org=UUID(org_id)
+            ids={source for workspace,source in self.approved_discovery_sources if workspace==org}
+            if not ids or len(ids)>100 or not ids<=self.source_ids:
+                raise ValueError
+            return str(org),frozenset(map(str,ids))
+        except (TypeError,ValueError,AttributeError):
+            raise MCPUnavailable("Discovery unavailable.") from None
+
+    async def list_data_sources(self,org_id:str):
+        org,ids=self._discovery_candidates(org_id)
+        result,_,_=await self._fetch("POST","/api/v2/mcp/discover-sources",
+            {"org_id":org,"source_ids":sorted(ids)},limit=_MAX_DISCOVERY_RESPONSE)
+        if (set(result)!={"org_id","sources"} or result["org_id"]!=org or
+            type(result["sources"]) is not list or len(result["sources"])>len(ids)):
+            raise MCPUnavailable("Discovery unavailable.")
+        seen=set()
+        for item in result["sources"]:
+            if (type(item) is not dict or set(item)!={"source_id","dialect"}
+                or type(item["source_id"]) is not str or item["source_id"] not in ids
+                or item["source_id"] in seen or type(item["dialect"]) is not str
+                or item["dialect"] not in _DISCOVERY_DIALECTS):
+                raise MCPUnavailable("Discovery unavailable.")
+            seen.add(item["source_id"])
+        return {"org_id":org,"sources":result["sources"]}
+
+    async def list_workspaces(self):
+        orgs=sorted({str(org) for org,_ in self.approved_discovery_sources})
+        if not 1<=len(orgs)<=10:
+            raise MCPUnavailable("Discovery unavailable.")
+        visible=[]
+        for org in orgs:
+            if (await self.list_data_sources(org))["sources"]:
+                visible.append({"org_id":org})
+        return {"workspaces":visible}
+
+    async def search_schema(self,org_id:str,source_id:str,term:str):
+        org,ids=self._discovery_candidates(org_id)
+        source=self._source(source_id)
+        if source not in ids or not isinstance(term,str) or not term.strip() or len(term)>128 or any(
+            unicodedata.category(c).startswith("C") for c in term):
+            raise MCPUnavailable("Schema search unavailable.")
+        result,_,_=await self._fetch("POST","/api/v2/mcp/search-schema",
+            {"org_id":org,"database_id":source,"term":term},limit=_MAX_DISCOVERY_RESPONSE)
+        if (set(result)!={"org_id","source_id","matches"} or result["org_id"]!=org
+            or result["source_id"]!=source or type(result["matches"]) is not list or len(result["matches"])>25):
+            raise MCPUnavailable("Schema search unavailable.")
+        from .engine.privacy_egress import inspect_text
+        for item in result["matches"]:
+            if (type(item) is not dict or set(item)!={"table","column","type"} or any(
+                not isinstance(v,str) or not 1<=len(v)<=256 or inspect_text(v) or
+                any(unicodedata.category(c).startswith("C") for c in v) for v in item.values())):
+                raise MCPUnavailable("Schema search unavailable.")
+            if term.strip().casefold() not in item["table"].casefold() and term.strip().casefold() not in item["column"].casefold():
+                raise MCPUnavailable("Schema search unavailable.")
+        return result
 
     async def validate_query(self,org_id:str,source_id:str,sql:str):
         try:
@@ -227,8 +290,25 @@ def load_client():
                     raise ValueError
                 sources.append((org,source))
             validation=frozenset(sources)
+        discovery=frozenset()
+        if os.getenv("MORPHY_MCP_DISCOVERY_ENABLED")=="1":
+            entries=os.environ["MORPHY_MCP_DISCOVERY_SOURCES"].split(",")
+            if not 1<=len(entries)<=100:
+                raise ValueError
+            pairs=[]
+            for entry in entries:
+                parts=entry.strip().split("/")
+                if len(parts)!=2:
+                    raise ValueError
+                org,source=map(UUID,parts)
+                if source not in ids:
+                    raise ValueError
+                pairs.append((org,source))
+            discovery=frozenset(pairs)
+            if len({org for org,_ in discovery})>10:
+                raise ValueError
         return EngineClient(_origin(os.getenv("MORPHY_MCP_ENGINE_URL","http://127.0.0.1:8000")),
-                            token,ids,approved,validation)
+                            token,ids,approved,validation,discovery)
     except (KeyError,ValueError,TypeError):
         raise MCPUnavailable("Local MCP configuration unavailable.") from None
 
@@ -249,6 +329,22 @@ def build_server(engine):
     async def generate_query(source_id:str,question:str)->dict:
         """Draft, but never execute, SQL for a question on a configured source."""
         return await engine.generate_query(source_id,question)
+
+    if getattr(engine,"approved_discovery_sources",None):
+        @server.tool()
+        async def list_workspaces()->dict:
+            """List currently permitted configured workspace UUIDs (no workspace names)."""
+            return await engine.list_workspaces()
+
+        @server.tool()
+        async def list_data_sources(org_id:str)->dict:
+            """List current permitted configured source UUIDs and dialects for a workspace."""
+            return await engine.list_data_sources(org_id)
+
+        @server.tool()
+        async def search_schema(org_id:str,source_id:str,term:str)->dict:
+            """Search permitted table and column metadata only; no data samples or query execution."""
+            return await engine.search_schema(org_id,source_id,term)
 
     if getattr(engine,"approved_validation_sources",None):
         @server.tool()

@@ -268,3 +268,99 @@ def test_sdk_validation_tool_listing():
             listing=await client.list_tools()
             assert {t.name for t in listing.tools}=={"get_schema","generate_query","validate_query"}
     asyncio.run(scenario())
+
+def test_discovery_scope_search_http(monkeypatch):
+    org,source,other_org,other_source=(uuid4() for _ in range(4))
+    calls=[]
+    def handler(req):
+        calls.append(req)
+        assert req.headers["authorization"]=="Bearer fixture-token"
+        body=json.loads(req.content)
+        if req.url.path.endswith("/discover-sources"):
+            if body["org_id"]==str(org):
+                assert body["source_ids"]==[str(source)]
+                return httpx.Response(200,json={"org_id":str(org),"sources":[{"source_id":str(source),"dialect":"sqlite"}]})
+            assert body=={"org_id":str(other_org),"source_ids":[str(other_source)]}
+            return httpx.Response(200,json={"org_id":str(other_org),"sources":[]})
+        assert req.url.path.endswith("/search-schema")
+        assert body=={"org_id":str(org),"database_id":str(source),"term":"amount"}
+        return httpx.Response(200,json={"org_id":str(org),"source_id":str(source),
+                                       "matches":[{"table":"records","column":"amount","type":"text"}]})
+    original=httpx.AsyncClient
+    monkeypatch.setattr("app.mcp_server.httpx.AsyncClient",lambda **kw:original(transport=httpx.MockTransport(handler),**kw))
+    engine=EngineClient("http://localhost:8000","fixture-token",frozenset({source,other_source}),
+        approved_discovery_sources=frozenset({(org,source),(other_org,other_source)}))
+    async def scenario():
+        assert await engine.list_workspaces()=={"workspaces":[{"org_id":str(org)}]}
+        result=await engine.search_schema(str(org),str(source),"amount")
+        assert result["matches"]==[{"table":"records","column":"amount","type":"text"}]
+        with pytest.raises(MCPUnavailable):
+            await engine.list_data_sources(str(uuid4()))
+        with pytest.raises(MCPUnavailable):
+            await engine.search_schema(str(org),str(other_source),"amount")
+    asyncio.run(scenario())
+    assert len(calls)==3
+
+
+@pytest.mark.parametrize("kind",["foreign_source","duplicate","extra","unknown_dialect","secret_name","nonmatch"])
+def test_discovery_and_search_malformed_response_fail_closed(monkeypatch,kind):
+    org,source=uuid4(),uuid4()
+    def handler(req):
+        if req.url.path.endswith("/discover-sources"):
+            items=[{"source_id":str(source),"dialect":"sqlite"}]
+            if kind=="foreign_source": items[0]["source_id"]=str(uuid4())
+            elif kind=="duplicate": items.append(items[0])
+            elif kind=="extra": items[0]["credential"]="must-not-forward"
+            elif kind=="unknown_dialect": items[0]["dialect"]="unknown"
+            return httpx.Response(200,json={"org_id":str(org),"sources":items})
+        column="user@example.test" if kind=="secret_name" else "unrelated"
+        return httpx.Response(200,json={"org_id":str(org),"source_id":str(source),
+                                       "matches":[{"table":"records","column":column,"type":"text"}]})
+    original=httpx.AsyncClient
+    monkeypatch.setattr("app.mcp_server.httpx.AsyncClient",lambda **kw:original(transport=httpx.MockTransport(handler),**kw))
+    engine=EngineClient("http://localhost:8000","fixture-token",frozenset({source}),
+                        approved_discovery_sources=frozenset({(org,source)}))
+    with pytest.raises(MCPUnavailable):
+        if kind in {"secret_name","nonmatch"}:
+            asyncio.run(engine.search_schema(str(org),str(source),"amount"))
+        else:
+            asyncio.run(engine.list_data_sources(str(org)))
+
+
+def test_discovery_operator_config(monkeypatch):
+    org,source=uuid4(),uuid4()
+    monkeypatch.setenv("MORPHY_MCP_LOCAL_ENABLED","1")
+    monkeypatch.setenv("MORPHY_MCP_USER_TOKEN","fixture-token")
+    monkeypatch.setenv("MORPHY_MCP_SOURCE_IDS",str(source))
+    for name in ("VERCEL","MORPHY_MCP_DISCOVERY_ENABLED","MORPHY_MCP_VALIDATION_ENABLED","MORPHY_MCP_RESULT_TOOLS_ENABLED"):
+        monkeypatch.delenv(name,raising=False)
+    assert not load_client().approved_discovery_sources
+    monkeypatch.setenv("MORPHY_MCP_DISCOVERY_ENABLED","1")
+    monkeypatch.setenv("MORPHY_MCP_DISCOVERY_SOURCES",f"{org}/{source}")
+    assert load_client().approved_discovery_sources==frozenset({(org,source)})
+    monkeypatch.setenv("MORPHY_MCP_DISCOVERY_SOURCES",f"{org}/{uuid4()}")
+    with pytest.raises(MCPUnavailable):
+        load_client()
+
+def test_sdk_discovery_tool_listing_and_call():
+    from mcp import Client
+    class FakeEngine:
+        approved_discovery_sources=frozenset({(uuid4(),uuid4())})
+        async def list_workspaces(self):
+            return {"workspaces":[]}
+        async def list_data_sources(self,org_id):
+            return {"org_id":org_id,"sources":[]}
+        async def search_schema(self,org_id,source_id,term):
+            return {"org_id":org_id,"source_id":source_id,"matches":[]}
+        async def get_schema(self,source_id):
+            return {"dialect":"sqlite","tables":{}}
+        async def generate_query(self,source_id,question):
+            return {"sql":"SELECT 1","requires_execution":True}
+    async def scenario():
+        async with Client(build_server(FakeEngine())) as client:
+            assert {t.name for t in (await client.list_tools()).tools}=={
+                "get_schema","generate_query","list_workspaces","list_data_sources","search_schema"}
+            result=await client.call_tool("list_workspaces",{})
+            assert not result.is_error
+            assert (result.structured_content or json.loads(result.content[0].text))=={"workspaces":[]}
+    asyncio.run(scenario())
