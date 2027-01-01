@@ -135,3 +135,7 @@ See [contracts/README.md](contracts/README.md), [generated OpenAPI snapshot](con
 ### External result privacy preview (staging draft)
 
 See [privacy result preview contract](contracts/privacy-result-preview.md). This separately gated preview currently withholds all real result data; existing result/export routes remain unchanged. Not exposed through MCP.
+
+### Staging workspace provider probe (draft)
+
+See [provider catalog and probe contract](contracts/provider-catalog-probe.md). Admin-only, synthetic-only, default disabled; no live data egress.
