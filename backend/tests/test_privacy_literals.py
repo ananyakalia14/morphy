@@ -94,3 +94,51 @@ def test_actual_draft_pipeline_masks_and_compiles(monkeypatch):
     assert "Ada" in res["sql"] and PREFIX not in res["sql"]
     assert len(provider.calls)==1
     assert "private" not in provider.calls[0][0]["content"]
+
+
+def test_masked_http_receipt_and_governed_execution(monkeypatch):
+    import httpx
+    from hashlib import sha256
+    from app.engine import hosted_benchmark_provider as hosted
+    from app.engine.security import compile_query
+
+    monkeypatch.setenv("MORPHY_HOSTED_BENCHMARK_ENABLED","1")
+    monkeypatch.setenv("MORPHY_BENCHMARK_FREE_ACCOUNT_CONFIRMED","1")
+    monkeypatch.setenv("MORPHY_GROQ_API_KEY","fixture-secret")
+    monkeypatch.delenv("VERCEL",raising=False)
+    schema={"customers":{"id":"INT","name":"TEXT","region":"TEXT"}}
+    policy={"mode":"QUERY_ONLY","table_columns":{"customers":["id","name"]},
+            "row_rules":[{"table":"customers","column":"region","op":"eq","value":"APAC"}]}
+    allowed={"customers":{"id":"INT","name":"TEXT"}}
+    async def context(*args,**kwargs):
+        return allowed, []
+    monkeypatch.setattr(nl2sql,"retrieve_context",context)
+    glossary=nl2sql.Glossary(allowed,[])
+    table=glossary.tables["customers"]
+    id_col=glossary.columns["customers"]["id"]
+    name_col=glossary.columns["customers"]["name"]
+    events, previews, requests = [], [], []
+    def respond(req):
+        requests.append(req.content)
+        assert b"Ada" not in req.content
+        body=json.loads(req.content)
+        token=re.search(PREFIX+r"[a-p]{32}",body["messages"][1]["content"]).group()
+        sql=f"SELECT {id_col} FROM {table} WHERE {name_col} = '{token}'"
+        return httpx.Response(200,json={"choices":[{"message":{"content":json.dumps({"kind":"sql","sql":sql})}}]})
+    http_client=httpx.AsyncClient
+    monkeypatch.setattr(hosted.httpx,"AsyncClient",lambda **kw:http_client(transport=httpx.MockTransport(respond),**kw))
+    provider=hosted.create_benchmark_provider("groq","openai/gpt-oss-20b",
+        receipt_sink=events.append,synthetic_preview_sink=lambda rid,body:previews.append((rid,body)))
+    result=asyncio.run(nl2sql.draft(SimpleNamespace(),"Find customer id for Ada",schema,policy,[],
+        provider=provider,synthetic_sensitive_values=("Ada",)))
+    assert len(requests)==1 and previews==[(events[-1].receipt_id,requests[0])]
+    assert events[-1].payload_sha256==sha256(requests[0]).hexdigest()
+    assert events[-1].status=="http_response_received"
+    assert result["masked_literals"]==1 and "Ada" in result["sql"]
+    governed=compile_query(result["sql"],schema,policy,dialect="sqlite")
+    with sqlite3.connect(":memory:") as db:
+        db.execute("CREATE TABLE customers(id INT,name TEXT,region TEXT)")
+        db.executemany("INSERT INTO customers VALUES (?,?,?)",
+                       [(1,"Ada","APAC"),(2,"Ada","EU"),(3,"Ben","APAC")])
+        db.execute("PRAGMA query_only=ON")
+        assert db.execute(governed).fetchall()==[(1,)]
