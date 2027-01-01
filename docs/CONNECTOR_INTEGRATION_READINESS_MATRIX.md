@@ -16,5 +16,5 @@
 | **Snowflake** | **Externally blocked** | **No** (`not_implemented`) | Not implemented | Not implemented | N/A | `False` | None | Blocked on authorized sandbox credentials (no live testing permitted). |
 | **BigQuery** | **Externally blocked** | **No** (`not_implemented`) | Not implemented | Not implemented | N/A | `False` | None | Blocked on authorized sandbox credentials (no live testing permitted). |
 
-## Cross-Cutting Release Blocker Noted (PR #107 Stack)
-- **Duplicate migration number `026_`:** `origin/engine/privacy-local-masking-inference-screen` (`#107`) currently contains **both** `migrations/026_provider_catalog.sql` (PR #98) and `migrations/026_privacy_release_reviews.sql` (PR #105). Codex should renumber `026_privacy_release_reviews.sql` (and `027_`) before merging into `main`.
+## Historical Migration Finding (resolved in PR #115)
+- **Duplicate migration number `026_`:** `origin/engine/privacy-local-masking-inference-screen` (`#107`) currently contains **both** `migrations/026_provider_catalog.sql` (PR #98) and `migrations/026_privacy_release_reviews.sql` (PR #105). PR #115 resolves this by reserving 026 for provider catalog and consecutively renaming the unreleased privacy/provider migrations 027–031. Do not apply renames to an already migrated database.
