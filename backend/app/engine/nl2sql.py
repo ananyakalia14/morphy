@@ -14,6 +14,7 @@ from sqlglot.optimizer.scope import traverse_scope
 from .retrieval import explicit_tables, retrieve_context, select_context
 from .model_provider import DisabledProvider, ModelProvider, ProviderUnavailable, create_provider
 from .csv_queries import numeric_candidates, validate_numeric_operations
+from .privacy_literals import mask_question, MaskingError
 
 VOCABULARY = {
     "customer": "customer",
@@ -126,6 +127,7 @@ class Glossary:
 async def draft(
     config, question, reflected, policy, edges, validate_plan=None, *,
     result_dialect="postgres", source_schema=None, database_id=None, org_id=None, provider: ModelProvider | None = None,
+    synthetic_sensitive_values=(),
 ):
     provider = provider if provider is not None else create_provider(config)
     if isinstance(provider, DisabledProvider):
@@ -134,6 +136,7 @@ async def draft(
         raise PermissionError("Your current role cannot execute queries.")
     if not isinstance(question, str) or not question.strip() or len(question) > 2000:
         raise ValueError("Invalid question")
+    masking = mask_question(question, synthetic_sensitive_values) if synthetic_sensitive_values else None
     context, context_edges = await retrieve_context(
         question, reflected, policy, edges, database_id=database_id, org_id=org_id
     )
@@ -174,15 +177,22 @@ async def draft(
             "Preserve inclusive comparisons (at most <=, at least >=) and explicit filter values. "
             "Non-recursive CTEs, nested queries and UNION are supported. No writes, locks or recursive CTEs."
             + " Allowed functions: " + ", ".join(sorted(FUNCTIONS)) + "."
-            + csv_rules + " Schema data (JSON): " + guide,
+            + csv_rules + " Schema data (JSON): " + guide
+            + (" Copy each morphy_mask_ token exactly once as a quoted string on the right side of a column equality in WHERE. Do not project or transform tokens. If not possible, return clarification." if masking and masking.count else ""),
         },
-        {"role": "user", "content": question},
+        {"role": "user", "content": masking.question if masking else question},
     ]
     for attempt in range(1, 4):
+        if masking:
+            masking.verify_messages(messages)
         answer = await provider.complete(messages)
         try:
             candidate = parse_draft(answer)
+            if masking:
+                masking.validate_candidate(candidate)
             sql = glossary.restore(candidate)
+            if masking:
+                sql = masking.restore(sql)
             if result_dialect != "postgres":
                 sql = transpile(sql, read="postgres", write=result_dialect)[0]
             if result_dialect == "sqlite":
@@ -197,11 +207,14 @@ async def draft(
                 "provider": provider.name,
                 "requires_execution": True,
                 "attempts": attempt,
+                **({"masked_literals": masking.count} if masking else {}),
             }
         except (PermissionError, DraftClarification):
             raise
         except (KeyError, ValueError, SqlglotError) as error:
             if attempt == 3:
+                if masking:
+                    raise MaskingError() from None
                 raise
             # Fresh bounded repair prompt: never replay untrusted model text.
             messages = messages[:2] + [{

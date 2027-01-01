@@ -26,6 +26,22 @@ from .engine.jobs_api import router as jobs_router
 app.include_router(jobs_router)
 from .engine.result_api import router as results_router
 app.include_router(results_router)
+from .engine.federation.api import router as federation_router
+app.include_router(federation_router)
+from .engine.provider_settings import router as provider_settings_router
+app.include_router(provider_settings_router)
+from .engine.provider_evaluation_api import router as provider_evaluation_router
+app.include_router(provider_evaluation_router)
+from .engine.mcp_validation import router as mcp_validation_router
+app.include_router(mcp_validation_router)
+from .engine.mcp_discovery import router as mcp_discovery_router
+app.include_router(mcp_discovery_router)
+from .engine.release_review_api import router as release_review_router
+app.include_router(release_review_router)
+from .engine.release_attestation_api import router as release_attestation_router
+app.include_router(release_attestation_router)
+from .engine.release_gate_api import router as release_gate_router
+app.include_router(release_gate_router)
 log = logging.getLogger("morphy")
 SCHEMA = {
     "orders": {"id": "INT", "customer_id": "INT", "product": "TEXT",

@@ -168,6 +168,8 @@ class MySqlFamilyAdapter:
         started = time.perf_counter()
         cursor = None
         unsubscribe = None
+        timeout_ms = max(1, int(limits.statement_timeout_s * 1000))
+        lock_s = max(1, int(round(limits.lock_timeout_s)))
         if cancel is not None:
             def _on_cancel() -> None:
                 try:
@@ -179,6 +181,19 @@ class MySqlFamilyAdapter:
 
         try:
             async with asyncio.timeout(limits.statement_timeout_s + 1.0):
+                async with conn.cursor(mysql.QuietCursor) as setup_cursor:
+                    if self._dialect == "mariadb":
+                        # MariaDB max_statement_time accepts seconds (float).
+                        await setup_cursor.execute(
+                            f"SET SESSION max_statement_time = {float(limits.statement_timeout_s):.3f}"
+                        )
+                    else:
+                        await setup_cursor.execute(
+                            f"SET SESSION max_execution_time = {timeout_ms}"
+                        )
+                    await setup_cursor.execute(
+                        f"SET SESSION lock_wait_timeout = {lock_s}"
+                    )
                 cursor = await conn.cursor(mysql.QuietStreamingCursor)
                 await cursor.execute(plan.sql)
                 columns = [col[0] for col in (cursor.description or [])]
