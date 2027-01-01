@@ -127,9 +127,10 @@ class Prepared:
     policy_version: str
     schema_version: str
     plan_hash: str
+    privacy_assessment: object | None = field(default=None, repr=False, compare=False)
 
 
-async def prepare(source, sql):
+async def prepare(source, sql, *, include_privacy_assessment=False):
     kind = "csv-v1" if source.dialect == "sqlite" else source.dialect
     options = api.compiler_options(source.uri, kind)
     if kind == "csv-v1":
@@ -145,11 +146,16 @@ async def prepare(source, sql):
     # Exact plan-v2 algorithm from the adapter contract, independently tested.
     plan_hash = digest(["plan-v2", str(source.database_id), sql_dialect, source_schema,
                         policy_version, schema_version, compiled])
+    assessment = None
+    if include_privacy_assessment:
+        from .privacy_assessment import assess_query
+        assessment = await run_in_threadpool(assess_query, compiled, reflected,
+                                             dialect=sql_dialect, source_id=source.database_id)
     return Prepared(source, compiled, sql_dialect, source_schema, policy_version,
-                    schema_version, plan_hash)
+                    schema_version, plan_hash, assessment)
 
 
-async def verify_job(config, job):
+async def verify_job(config, job, *, include_privacy_assessment=False):
     """Re-read current policy, credentials and schema; never trust persisted SQL as compiled."""
     if getattr(job, "job_kind", "sql_v1") != "sql_v1" or job.key_version != KEY_VERSION:
         raise ValueError("Unsupported SQL job kind or key version")
@@ -158,7 +164,10 @@ async def verify_job(config, job):
     source = await load_source(config, job.actor_id, job.database_id, job.org_id)
     if not hmac.compare_digest(envelope["credential_hash"], source.credential_hash):
         raise ValueError("Source credential changed")
-    prepared = await prepare(source, envelope["sql"])
+    if include_privacy_assessment:
+        prepared = await prepare(source, envelope["sql"], include_privacy_assessment=True)
+    else:
+        prepared = await prepare(source, envelope["sql"])
     current = await load_source(config, job.actor_id, job.database_id, job.org_id)
     if (current.dialect != source.dialect or current.credential_hash != source.credential_hash
         or policy_digest(current.policy) != prepared.policy_version):

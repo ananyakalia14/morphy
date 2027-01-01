@@ -155,8 +155,19 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
             assert r.status_code==200,r.text
             assert r.json()["rows"]==[["=1+1",20]]
             assert "no-store" in r.headers["cache-control"]
+            from app.engine import privacy_assessment
+            original_assess=privacy_assessment.assess_query
+            assessments=[]
+            def capture_assessment(compiled,schema,**kwargs):
+                report=original_assess(compiled,schema,**kwargs)
+                assessments.append((compiled,report))
+                return report
+            monkeypatch.setattr(privacy_assessment,"assess_query",capture_assessment)
             preview=f"/api/v2/jobs/{jid}/privacy-preview"
             safe=client.get(preview,params=params)
+            assert len(assessments)==1
+            assert "governed" in assessments[0][0]
+            assert len(assessments[0][1].columns)==2
             assert safe.status_code==200,safe.text
             assert safe.json()=={"status":"withheld","columns":[],"rows":[]}
             assert safe.headers["x-morphy-privacy-sha256"]==hashlib.sha256(safe.content).hexdigest()
