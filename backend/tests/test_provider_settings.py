@@ -120,3 +120,113 @@ def test_workspace_admin_byok_storage_and_removal(monkeypatch):
             await conn.execute("DELETE FROM auth.users WHERE id=ANY($1::uuid[])",[actor,outsider])
             await conn.close()
     asyncio.run(scenario())
+
+@pytest.mark.skipif(not os.getenv("MORPHY_INTEGRATION_DSN"),reason="Disposable migrated control database required")
+def test_synthetic_model_evaluations_for_all_providers(monkeypatch):
+    from app.engine import provider_evaluation as evaluation,provider_evaluation_api as eval_api
+    import json
+
+    monkeypatch.delenv("VERCEL",raising=False)
+    for flag in ("MORPHY_PROVIDER_CONFIG_STAGING","MORPHY_PROVIDER_PROBE_STAGING","MORPHY_PROVIDER_EVALUATION_STAGING"):
+        monkeypatch.setenv(flag,"1")
+
+    async def scenario():
+        actor,outsider=uuid4(),uuid4()
+        config=SimpleNamespace(control_dsn=os.environ["MORPHY_INTEGRATION_DSN"],encryption_key=os.urandom(32))
+        conn=await asyncpg.connect(config.control_dsn)
+        org=None
+        previous=dict(app.dependency_overrides)
+        calls=[]
+        selected={}
+        mode=["normal"]
+
+        class FakeProvider:
+            def __init__(self,model,sink):
+                self.model,self.sink=model,sink
+            async def complete(self,messages):
+                matching=[case for case in evaluation.QUESTIONS if messages==evaluation.messages(case)]
+                assert len(matching)==1
+                case=matching[0]
+                calls.append(case)
+                prepared=prepare_egress({"model":self.model,"messages":messages,"stream":False,
+                                         "temperature":0,"max_tokens":evaluation.MAX_TOKENS})
+                self.sink(replace(prepared.receipt,status="dispatch_attempted"))
+                self.sink(replace(prepared.receipt,status="http_response_received",
+                    payload_sha256="0"*64 if mode[0]=="bad_receipt" else prepared.receipt.payload_sha256))
+                if mode[0]=="rotate":
+                    await conn.execute("UPDATE morphy_private.workspace_ai_provider SET revision=revision+1 WHERE org_id=$1",org)
+                return {"aggregate":json.dumps({"status":"query","sql":"SELECT SUM(amount) FROM orders WHERE status='paid'"}),
+                        "join":json.dumps({"status":"query","sql":"SELECT c.region,SUM(o.amount) FROM orders o JOIN customers c ON o.customer_id=c.id WHERE o.status='paid' GROUP BY c.region ORDER BY c.region"}),
+                        "refusal":'{"status":"refused"}'}[case]
+
+        def factory(provider,model,key,account_id,*,max_tokens,receipt_sink):
+            assert (provider,model,key,account_id)==(selected["provider"],selected["model"],selected["api_key"],selected.get("account_id"))
+            assert max_tokens==evaluation.MAX_TOKENS
+            return FakeProvider(model,receipt_sink)
+
+        monkeypatch.setattr(eval_api,"explicit_benchmark_provider",factory)
+        try:
+            async with conn.transaction():
+                for member in (actor,outsider):
+                    await conn.execute("INSERT INTO auth.users(id) VALUES($1)",member)
+                    await conn.execute("INSERT INTO public.profiles(id,username,display_name) VALUES($1,$2,'Evaluation fixture')",
+                                       member,"eval_"+member.hex[:12])
+                await conn.execute("SELECT set_config('request.jwt.claim.sub',$1,true)",str(actor))
+                org=await conn.fetchval("SELECT public.create_workspace('Evaluation fixture')")
+            app.dependency_overrides[api.settings]=lambda:config
+            app.dependency_overrides[api.identity]=lambda:actor
+            path=f"/api/v2/ai/workspaces/{org}/provider"
+            route=path+"/evaluations"
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://fixture") as client:
+                cases=[("groq","openai/gpt-oss-20b",None,"aggregate"),
+                       ("cloudflare","@cf/google/gemma-4-26b-a4b-it","a"*32,"join"),
+                       ("openrouter","fixture/model:free",None,"refusal"),
+                       ("gemini","gemini-2.5-flash-lite",None,"aggregate"),
+                       ("nvidia","nvidia/nemotron-3.5-lightning-30b-a3b",None,"join")]
+                for provider,model,account,case in cases:
+                    selected.clear()
+                    selected.update(provider=provider,model=model,api_key="synthetic-evaluation-key",
+                                    free_account_confirmed=True)
+                    if account:
+                        selected["account_id"]=account
+                    saved=await client.put(path,json=selected)
+                    assert saved.status_code==200,saved.text
+                    result=await client.post(route,json={"case_id":case,"free_account_confirmed":True})
+                    assert result.status_code==201,result.text
+                    data=result.json()
+                    assert data["provider"]==provider and data["case_id"]==case and data["outcome"]=="passed"
+                    assert data["inference_enabled"] is False and data["synthetic_only"] is True
+                    assert not any(v in result.text for v in ("synthetic-evaluation-key","SELECT","payload_sha256"))
+                assert len(calls)==5
+                assert (await client.post(route,json={"case_id":"aggregate","free_account_confirmed":False})).status_code==422
+                assert (await client.post(route,json={"case_id":"aggregate","free_account_confirmed":True,
+                                                       "question":"private customer"})).status_code==422
+                assert len(calls)==5
+                mode[0]="bad_receipt"
+                assert (await client.post(route,json={"case_id":"aggregate","free_account_confirmed":True})).status_code==503
+                # Six requests consume the generation minute bucket. Move only
+                # this disposable fixture counter into the prior minute to exercise rotation.
+                await conn.execute("UPDATE morphy_private.api_quota_counters SET minute_start=clock_timestamp()-interval '2 minutes' WHERE org_id=$1 AND operation='generate'",org)
+                mode[0]="rotate"
+                assert (await client.post(route,json={"case_id":"aggregate","free_account_confirmed":True})).status_code==409
+                await conn.execute("UPDATE morphy_private.api_quota_counters SET day_count=200 WHERE org_id=$1 AND operation='generate' AND actor_id=$2",org,actor)
+                assert (await client.post(route,json={"case_id":"aggregate","free_account_confirmed":True})).status_code==429
+                assert len(calls)==7
+                history=await client.get(route)
+                assert history.status_code==200,history.text
+                assert len(history.json()["evaluations"])==5
+                assert not any(v in history.text for v in ("synthetic-evaluation-key","SELECT","payload_sha256"))
+                app.dependency_overrides[api.identity]=lambda:outsider
+                assert (await client.get(route)).status_code==404
+                assert (await client.post(route,json={"case_id":"aggregate","free_account_confirmed":True})).status_code==404
+                app.dependency_overrides[api.identity]=lambda:actor
+                monkeypatch.delenv("MORPHY_PROVIDER_EVALUATION_STAGING",raising=False)
+                assert (await client.get(route)).status_code==503
+            assert not await conn.fetchval("SELECT has_table_privilege('authenticated','morphy_private.workspace_ai_evaluations','SELECT')")
+        finally:
+            app.dependency_overrides.clear();app.dependency_overrides.update(previous)
+            if org:
+                await conn.execute("DELETE FROM public.organizations WHERE id=$1",org)
+            await conn.execute("DELETE FROM auth.users WHERE id=ANY($1::uuid[])",[actor,outsider])
+            await conn.close()
+    asyncio.run(scenario())
