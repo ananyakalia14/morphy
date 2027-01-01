@@ -75,7 +75,7 @@ async def manifest(conn, actor, org_id, identifier, *, export=False):
     return dict(row)
 
 
-async def initial_manifest(config,actor,org_id,identifier,*,export=False,operation="result_read"):
+async def initial_manifest(config,actor,org_id,identifier,*,export=False,operation="result_read",include_privacy_assessment=False):
     conn=await api.control(config)
     try:
         async with conn.transaction():
@@ -84,7 +84,9 @@ async def initial_manifest(config,actor,org_id,identifier,*,export=False,operati
         await conn.close()
     await quota.enforce(config, org_id, actor, "export" if export else operation)
     try:
-        prepared=await job_auth.verify_job(config,SimpleNamespace(**row))
+        job=SimpleNamespace(**row)
+        prepared=(await job_auth.verify_job(config,job,include_privacy_assessment=True)
+                  if include_privacy_assessment else await job_auth.verify_job(config,job))
     except (HTTPException, ValueError, PermissionError, TypeError, KeyError, InvalidTag, SqlglotError):
         # Revoked, changed or invalid jobs are not downloadable; no plan oracle.
         raise unavailable() from None
@@ -161,12 +163,12 @@ async def privacy_preview(job_id:UUID,org_id:UUID,_=Depends(privacy_preview_enab
                           actor=Depends(api.identity),config=Depends(api.settings)):
     # Exactly the same authorization, integrity, quota and revocation checks
     # as ordinary result reads. No external client can supply classifications.
-    row,prepared=await initial_manifest(config,actor,org_id,job_id)
+    row,prepared=await initial_manifest(config,actor,org_id,job_id,include_privacy_assessment=True)
     payload=await checked_bytes(row)
     try:
-        # No trusted output lineage/classification is installed yet. Fail
-        # closed for all real results; do not use labels as provenance.
-        safe=await run_in_threadpool(privacy_results.protect_result,payload)
+        # Advisory metadata is not a release grant, even for NONE classifications.
+        safe=await run_in_threadpool(privacy_results.protect_assessed_result,payload,
+                                     prepared.privacy_assessment)
     except (export_codec.ExportError,privacy_results.ResultPrivacyError):
         raise HTTPException(502,"Invalid result envelope.") from None
     conn=await api.control(config)

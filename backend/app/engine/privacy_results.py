@@ -1,8 +1,8 @@
 """Conservative external-result projection; no caller-controlled classification.
 
 Only explicitly approved numeric output positions may be released, and only
-when the trusted policy separately authorizes row cardinality. Until verified
-lineage/classification exists, the live preview supplies no approvals.
+when the trusted policy separately authorizes row cardinality. The live
+preview receives advisory lineage but has no trusted release grants.
 """
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -71,3 +71,20 @@ def protect_result(payload, *, approved_numeric_positions=(), allow_row_cardinal
     return _encode({"status":"projected",
                     "columns":[f"metric_{i+1}" for i in range(len(positions))],
                     "rows":projected,"row_count":len(projected)})
+
+def protect_assessed_result(payload, assessment):
+    """Live preview boundary: advisory metadata cannot authorize any release.
+
+    Decode the authenticated artifact first. A shape or lineage mismatch,
+    absent/incomplete assessment, and even a complete report all yield the
+    same withheld projection. No report fields enter the external receipt.
+    """
+    from .privacy_assessment import PrivacyAssessment
+
+    columns, _ = decode_result(payload)
+    if (not isinstance(assessment, PrivacyAssessment) or not assessment.complete
+        or len(assessment.columns) != len(columns)
+        or any(c.position != i for i, c in enumerate(assessment.columns))):
+        return _withheld()
+    # Explicit, independently authorized output policy is not installed.
+    return _withheld()
