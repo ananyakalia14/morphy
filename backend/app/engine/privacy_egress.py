@@ -10,13 +10,23 @@ import re
 import unicodedata
 from uuid import uuid4
 
-POLICY_VERSION = "egress-alpha-1"
+POLICY_VERSION = "egress-alpha-2"
 _PATTERNS = {
     "email": re.compile(r"(?i)\b[\w.+%-]+@[\w.-]+\.[a-z]{2,}\b"),
     "phone_or_identifier": re.compile(r"(?<!\w)(?:\+?[0-9][ \t().-]*){9,}[0-9](?!\w)"),
+    "ssn_like": re.compile(r"(?<!\w)[0-9]{3}[- ]?[0-9]{2}[- ]?[0-9]{4}(?!\w)"),
+    "ifsc_like": re.compile(r"(?i)\b[a-z]{4}0[a-z0-9]{6}\b"),
+    "upi_handle": re.compile(r"(?i)(?<!\w)[\w.+%-]+@[a-z][a-z0-9]{1,30}\b"),
+    "gstin_like": re.compile(r"(?i)\b[0-9]{2}[a-z]{5}[0-9]{4}[a-z][1-9a-z]z[0-9a-z]\b"),
     "pan_like": re.compile(r"(?i)\b[a-z]{5}[0-9]{4}[a-z]\b"),
-    "secret": re.compile(r"(?i)(?:\b(?:sk[-_]|gsk_|gh[pousr]_)[a-z0-9_-]{8,}|\bbearer\s+[a-z0-9._~-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:password|api[_ -]?key|secret)\s*[:=]\s*['\"]?[^\s,'\"]{4,})"),
+    "secret": re.compile(r"(?i)(?:\b(?:sk[-_]|gsk_|gh[pousr]_|xox[baprs]-)[a-z0-9_-]{8,}|\bAKIA[A-Z0-9]{16}\b|\bbearer\s+[a-z0-9._~-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:password|api[_ -]?key|secret)\s*[:=]\s*['\"]?[^\s,'\"]{4,})"),
 }
+
+
+# Selected Cyrillic/Greek lookalikes only, for detection, never rewriting
+# transmitted content. This is not a general Unicode confusable detector.
+_CONFUSABLES=str.maketrans("АВЕКМНОРСТХУаеорсхуΑΒΕΖΗΙΚΜΝΟΡΤΥΧ",
+                          "ABEKMHOPCTXYaeopcxyABEZHIKMNOPTYX")
 
 
 def _normalized(text):
@@ -50,7 +60,9 @@ class EgressBlocked(ValueError):
 def inspect_text(text, *, sensitive_values=()):
     """Return reason codes only; optional known values never enter the receipt."""
     normalized = _normalized(text)
-    codes = {name for name, pattern in _PATTERNS.items() if pattern.search(normalized)}
+    confusable=normalized.translate(_CONFUSABLES)
+    codes = {name for name, pattern in _PATTERNS.items()
+             if pattern.search(normalized) or pattern.search(confusable)}
     folded = normalized.casefold()
     for value in sensitive_values:
         if not isinstance(value, str) or not _normalized(value).strip():
