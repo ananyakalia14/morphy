@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import json
+from dataclasses import asdict
 from uuid import UUID
 
 import asyncpg
@@ -176,17 +177,23 @@ async def probe_provider(org_id:UUID,body:ProbeRequest,response:Response,_=Depen
     try:
         key=open_key(config.encryption_key,org_id,snapshot["provider"],snapshot["model"],
                      snapshot["account_id"],snapshot["encrypted_key"],snapshot["key_version"])
+        events=[]
         engine=explicit_benchmark_provider(snapshot["provider"],snapshot["model"],key,
-                                           snapshot["account_id"],max_tokens=128)
+                                           snapshot["account_id"],max_tokens=128,receipt_sink=events.append)
         # No question, schema, sample data, results, or other user content.
         answer=await engine.complete([{"role":"user","content":'Return only the JSON object {"ok":true}.'}])
     except (ProviderUnavailable,ValueError,TypeError):
         raise HTTPException(503,"Synthetic provider probe unavailable.") from None
     try:
-        parsed=json.loads(answer)
-        ok=type(parsed) is dict and set(parsed)=={"ok"} and parsed["ok"] is True
-    except (ValueError,TypeError):
+        parsed=json.loads(answer,object_pairs_hook=list)
+        ok=(type(parsed) is list and len(parsed)==1 and type(parsed[0]) is tuple
+            and parsed[0][0]=="ok" and parsed[0][1] is True)
+    except (ValueError,TypeError,RecursionError):
         ok=False
+    if (len(events)!=2 or events[0].status!="dispatch_attempted" or
+        events[1].status!="http_response_received" or events[0].receipt_id!=events[1].receipt_id or
+        events[0].payload_sha256!=events[1].payload_sha256):
+        raise HTTPException(503,"Synthetic provider receipt unavailable.")
     conn=await api.control(config)
     try:
         async with conn.transaction():
@@ -203,4 +210,4 @@ async def probe_provider(org_id:UUID,body:ProbeRequest,response:Response,_=Depen
         await conn.close()
     return {"provider":snapshot["provider"],"model":snapshot["model"],"revision":snapshot["revision"],
             "probe_status":"RESPONDED" if ok else "RESPONDED_UNEXPECTED_FORMAT",
-            "synthetic_only":True,"inference_enabled":False}
+            "synthetic_only":True,"inference_enabled":False,"privacy_receipt":asdict(events[-1])}

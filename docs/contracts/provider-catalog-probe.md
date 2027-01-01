@@ -28,7 +28,9 @@ charged before the call even if legacy quotas are disabled. It opens the
 configured key only in memory and performs one 128-token request using a
 constant synthetic JSON prompt. There are no client prompt, schema, sample,
 result, or endpoint parameters. Only an opaque response status, provider,
-model and revision are returned. Raw model responses and keys are never
+model, revision and metadata-only transport receipt are returned. A successful
+probe requires matching dispatch/HTTP-response receipt events. The receipt is
+not persisted or signed. Raw model responses and keys are never
 returned, persisted, or logged. Configuration and admin rights rechecked
 after dispatch; rotation/deletion invalidates the result. A probe confirms
 a response, not model quality, account pricing, privacy, or production

@@ -1,5 +1,6 @@
 """Disposable staging-only provider configuration; no provider network calls."""
 import asyncio
+from dataclasses import replace
 import os
 from types import SimpleNamespace
 from uuid import uuid4
@@ -10,6 +11,7 @@ import pytest
 
 from app.main import app
 from app.engine import api,provider_settings
+from app.engine.privacy_egress import prepare_egress
 from app.engine.provider_settings import KEY_VERSION,open_key,seal_key
 
 
@@ -63,13 +65,19 @@ def test_workspace_admin_byok_storage_and_removal(monkeypatch):
                 assert (await client.put(path,json={**body,"provider":"openrouter","model":"vendor/paid"})).status_code==422
                 probes=[]
                 class Probe:
+                    def __init__(self,sink):
+                        self.sink=sink
                     async def complete(self,messages):
                         probes.append(messages)
                         assert messages==[{"role":"user","content":'Return only the JSON object {"ok":true}.'}]
+                        prepared=prepare_egress({"model":body["model"],"messages":messages,
+                                                "stream":False,"temperature":0,"max_tokens":128})
+                        self.sink(replace(prepared.receipt,status="dispatch_attempted"))
+                        self.sink(replace(prepared.receipt,status="http_response_received"))
                         return '{"ok":true}'
-                def factory(provider,model,key,account_id,*,max_tokens):
+                def factory(provider,model,key,account_id,*,max_tokens,receipt_sink):
                     assert (provider,model,key,account_id,max_tokens)==("groq",body["model"],"rotated-fixture-key",None,128)
-                    return Probe()
+                    return Probe(receipt_sink)
                 monkeypatch.setattr(provider_settings,"explicit_benchmark_provider",factory)
                 probe_path=path+"/probe"
                 assert (await client.post(probe_path,json={"free_account_confirmed":False})).status_code==422
@@ -77,12 +85,14 @@ def test_workspace_admin_byok_storage_and_removal(monkeypatch):
                 assert probed.status_code==200,probed.text
                 assert probed.json()["probe_status"]=="RESPONDED" and probed.json()["inference_enabled"] is False
                 assert "rotated-fixture-key" not in probed.text and len(probes)==1
+                receipt=probed.json()["privacy_receipt"]
+                assert receipt["status"]=="http_response_received" and len(receipt["payload_sha256"])==64
                 class ChangedProbe(Probe):
                     async def complete(self,messages):
                         answer=await super().complete(messages)
                         await conn.execute("UPDATE morphy_private.workspace_ai_provider SET revision=revision+1 WHERE org_id=$1",org)
                         return answer
-                monkeypatch.setattr(provider_settings,"explicit_benchmark_provider",lambda *args,**kwargs:ChangedProbe())
+                monkeypatch.setattr(provider_settings,"explicit_benchmark_provider",lambda *args,**kwargs:ChangedProbe(kwargs["receipt_sink"]))
                 assert (await client.post(probe_path,json={"free_account_confirmed":True})).status_code==409
                 app.dependency_overrides[api.identity]=lambda:outsider
                 assert (await client.post(probe_path,json={"free_account_confirmed":True})).status_code==404
