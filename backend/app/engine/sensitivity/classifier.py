@@ -51,6 +51,17 @@ class SuggestedAction(str, Enum):
 
 
 @dataclass(frozen=True, slots=True)
+class SensitivityOverride:
+    """Administrator-defined sensitivity override keyed by table.column or *.column."""
+
+    table: str  # Exact table name or "*" for global column override
+    column: str
+    category: SensitivityCategory
+    suggested_action: SuggestedAction | None = None
+    reason: str = "override:admin_policy"
+
+
+@dataclass(frozen=True, slots=True)
 class FieldClassification:
     table: str
     column: str
@@ -199,6 +210,7 @@ _EXACT_TOKENS: tuple[tuple[SensitivityCategory, float, str, frozenset[str]], ...
                 "ssn",
                 "sin",
                 "nin",
+                "nino",
                 "passport",
                 "gstin",
                 "pan",
@@ -206,6 +218,10 @@ _EXACT_TOKENS: tuple[tuple[SensitivityCategory, float, str, frozenset[str]], ...
                 "tin",
                 "voter",
                 "epic",
+                "curp",
+                "nif",
+                "cpf",
+                "cnpj",
             }
         ),
     ),
@@ -297,6 +313,17 @@ _EXACT_TOKENS: tuple[tuple[SensitivityCategory, float, str, frozenset[str]], ...
                 "gender",
                 "citizenship",
                 "nationality",
+                "nombre",
+                "correo",
+                "telefono",
+                "direccion",
+                "nom",
+                "adresse",
+                "vorname",
+                "nachname",
+                "strasse",
+                "naam",
+                "pata",
             }
         ),
     ),
@@ -379,12 +406,15 @@ _AMBIGUOUS_COLUMN_TOKENS = frozenset({"code", "number", "no", "id", "note", "not
 # Linear-time local sample regex patterns (NO nested quantifiers).
 _SAMPLE_RULES: tuple[tuple[SensitivityCategory, float, str, re.Pattern[str]], ...] = (
     (SensitivityCategory.AUTH_CREDENTIAL, 0.96, "sample:jwt", re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{6,}\b")),
-    (SensitivityCategory.AUTH_CREDENTIAL, 0.96, "sample:api_key", re.compile(r"\b(?:sk_(?:live|test)_[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b")),
+    (SensitivityCategory.AUTH_CREDENTIAL, 0.96, "sample:api_key", re.compile(r"\b(?:sk[-_](?:live|test|or[-_])?[A-Za-z0-9_\-]{16,}|gsk_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9\-]{10,}|AKIA[0-9A-Z]{16})\b")),
+    (SensitivityCategory.AUTH_CREDENTIAL, 0.96, "sample:pem_private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
     (SensitivityCategory.AUTH_CREDENTIAL, 0.95, "sample:bcrypt_hash", re.compile(r"\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{20,}")),
     (SensitivityCategory.GOVERNMENT_ID, 0.94, "sample:pan_like", re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b")),
     (SensitivityCategory.GOVERNMENT_ID, 0.92, "sample:ssn_like", re.compile(r"\b[0-9]{3}-[0-9]{2}-[0-9]{4}\b")),
     (SensitivityCategory.GOVERNMENT_ID, 0.90, "sample:aadhaar_like", re.compile(r"\b[0-9]{4}[ -][0-9]{4}[ -][0-9]{4}\b")),
     (SensitivityCategory.GOVERNMENT_ID, 0.90, "sample:gstin_like", re.compile(r"\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b")),
+    (SensitivityCategory.GOVERNMENT_ID, 0.88, "sample:uk_nino_like", re.compile(r"\b[A-CEGHJ-PR-TW-Z]{2}[0-9]{6}[A-D]\b")),
+    (SensitivityCategory.GOVERNMENT_ID, 0.88, "sample:can_sin_like", re.compile(r"\b[0-9]{3}-[0-9]{3}-[0-9]{3}\b")),
     (SensitivityCategory.FINANCIAL, 0.90, "sample:ifsc", re.compile(r"\b[A-Z]{4}0[A-Z0-9]{6}\b")),
     (SensitivityCategory.FINANCIAL, 0.88, "sample:iban", re.compile(r"\b[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}\b")),
     (SensitivityCategory.FINANCIAL, 0.80, "sample:upi_handle", re.compile(r"\b[a-zA-Z0-9._\-]{2,40}@(?:upi|ybl|okaxis|okhdfcbank|okicici|paytm|ibl)\b")),
@@ -583,14 +613,53 @@ def _detect_samples(
     return scores, reasons
 
 
+def _lookup_override(
+    table: str,
+    column: str,
+    overrides: Iterable[SensitivityOverride] | None,
+) -> SensitivityOverride | None:
+    if not overrides:
+        return None
+    t_low, c_low = table.lower(), column.lower()
+    wildcard_match: SensitivityOverride | None = None
+    for ov in overrides:
+        if ov.column.lower() != c_low:
+            continue
+        if ov.table.lower() == t_low:
+            return ov
+        if ov.table == "*":
+            wildcard_match = ov
+    return wildcard_match
+
+
 def classify_field(
     table: str,
     column: str,
     data_type: str = "",
     *,
     samples: Iterable[object] | None = None,
+    overrides: Iterable[SensitivityOverride] | None = None,
 ) -> FieldClassification:
-    """Classify one database column locally using metadata and optional bounded samples."""
+    """Classify one database column locally using overrides, metadata, and optional samples."""
+    override = _lookup_override(table, column, overrides)
+    if override is not None:
+        action = (
+            override.suggested_action
+            if override.suggested_action is not None
+            else _DEFAULT_ACTION[override.category]
+        )
+        return FieldClassification(
+            table=table,
+            column=column,
+            data_type=data_type,
+            category=override.category,
+            confidence=ConfidenceLevel.HIGH if override.category != SensitivityCategory.NONE else ConfidenceLevel.NONE,
+            score=1.0 if override.category != SensitivityCategory.NONE else 0.0,
+            suggested_action=action,
+            reasons=(override.reason,),
+            detection_sources=("admin_override",),
+        )
+
     meta_scores, meta_reasons = _detect_metadata(table, column)
     sample_scores: dict[SensitivityCategory, float] = {}
     sample_reasons: dict[SensitivityCategory, set[str]] = {}
@@ -651,18 +720,22 @@ def classify_schema(
     schema: Mapping[str, Mapping[str, str]],
     *,
     samples: Mapping[str, Mapping[str, Iterable[object]]] | None = None,
+    overrides: Iterable[SensitivityOverride] | None = None,
 ) -> SchemaClassificationReport:
     """Classify every table.column in a reflected schema without external calls."""
     results: list[FieldClassification] = []
     counts: dict[str, int] = {}
     sensitive = 0
+    override_list = tuple(overrides) if overrides is not None else ()
 
     for table in sorted(schema.keys()):
         cols = schema[table]
         tbl_samples = samples.get(table) if samples is not None else None
         for col in sorted(cols.keys()):
             col_samples = tbl_samples.get(col) if tbl_samples is not None else None
-            fc = classify_field(table, col, str(cols[col]), samples=col_samples)
+            fc = classify_field(
+                table, col, str(cols[col]), samples=col_samples, overrides=override_list
+            )
             results.append(fc)
             counts[fc.category.value] = counts.get(fc.category.value, 0) + 1
             if fc.category != SensitivityCategory.NONE:

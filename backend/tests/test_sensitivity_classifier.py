@@ -8,6 +8,7 @@ from app.engine.sensitivity import (
     MAX_SAMPLE_VALUES,
     ConfidenceLevel,
     SensitivityCategory,
+    SensitivityOverride,
     SuggestedAction,
     classify_field,
     classify_schema,
@@ -80,3 +81,49 @@ def test_sample_bounds_and_non_string_safety():
     fc_zw = classify_field("tbl", "val", "text", samples=["AA\u200bAAA0000A", "BB\u200cBBB1111B"])
     assert fc_zw.category == SensitivityCategory.GOVERNMENT_ID
     assert fc_zw.confidence == ConfidenceLevel.HIGH
+
+
+def test_admin_overrides_international_ids_and_multilingual_metadata():
+    # Exact table override beats wildcard override.
+    overrides = (
+        SensitivityOverride(table="*", column="custom_code", category=SensitivityCategory.CONFIDENTIAL_ORG),
+        SensitivityOverride(
+            table="orders",
+            column="custom_code",
+            category=SensitivityCategory.NONE,
+            suggested_action=SuggestedAction.ALLOW,
+            reason="override:verified_sku",
+        ),
+        SensitivityOverride(
+            table="users",
+            column="email_address",
+            category=SensitivityCategory.GOVERNMENT_ID,
+        ),
+    )
+    rep = classify_schema(
+        {
+            "orders": {"custom_code": "text"},
+            "finance": {"custom_code": "text"},
+            "users": {"email_address": "text"},
+        },
+        overrides=overrides,
+    )
+    by_key = {f"{f.table}.{f.column}": f for f in rep.fields}
+    assert by_key["orders.custom_code"].category == SensitivityCategory.NONE
+    assert by_key["orders.custom_code"].detection_sources == ("admin_override",)
+    assert by_key["orders.custom_code"].reasons == ("override:verified_sku",)
+    assert by_key["finance.custom_code"].category == SensitivityCategory.CONFIDENTIAL_ORG
+    assert by_key["users.email_address"].category == SensitivityCategory.GOVERNMENT_ID
+    assert by_key["users.email_address"].confidence == ConfidenceLevel.HIGH
+
+    # International identifiers & modern credential formats (synthetic only).
+    assert classify_field("t", "v", "text", samples=["AB123456C"]).category == SensitivityCategory.GOVERNMENT_ID
+    assert classify_field("t", "v", "text", samples=["123-456-789"]).category == SensitivityCategory.GOVERNMENT_ID
+    assert classify_field("t", "v", "text", samples=["22AAAAA0000A1Z5"]).category == SensitivityCategory.GOVERNMENT_ID
+    assert classify_field("t", "v", "text", samples=["gsk_FAKEGROQKEY000000000000"]).category == SensitivityCategory.AUTH_CREDENTIAL
+    assert classify_field("t", "v", "text", samples=["-----BEGIN PRIVATE KEY-----"]).category == SensitivityCategory.AUTH_CREDENTIAL
+    assert classify_field("t", "v", "text", samples=["xoxb-0000000000-SYNTHETIC"]).category == SensitivityCategory.AUTH_CREDENTIAL
+
+    # Multilingual column metadata names/addresses.
+    for col in ("nombre", "correo", "telefono", "direccion", "vorname", "nachname", "naam", "pata"):
+        assert classify_field("contacts", col, "text").category == SensitivityCategory.PII
