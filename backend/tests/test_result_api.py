@@ -93,6 +93,11 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
                 if await conn.fetchval("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=$1)",client_role):
                     for privilege in ('SELECT','INSERT','UPDATE','DELETE'):
                         assert not await conn.fetchval("SELECT has_table_privilege($1::name,'morphy_private.privacy_release_gate_attempts',$2::text)",client_role,privilege)
+            assert await conn.fetchval("SELECT relrowsecurity FROM pg_class WHERE oid='morphy_private.privacy_dry_run_exposure_latch'::regclass")
+            for client_role in ('anon','authenticated','service_role'):
+                if await conn.fetchval("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=$1)",client_role):
+                    for privilege in ('SELECT','INSERT','UPDATE','DELETE'):
+                        assert not await conn.fetchval("SELECT has_table_privilege($1::name,'morphy_private.privacy_dry_run_exposure_latch',$2::text)",client_role,privilege)
             async with conn.transaction():
                 for user in (actor,outsider,reviewer):
                     await conn.execute("INSERT INTO auth.users(id) VALUES($1)",user)
@@ -258,6 +263,8 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
             assert evaluated.status_code==200,evaluated.text
             assert evaluated.json()=={"status":"dry_run_passed","revision":1,"release_enabled":False}
             assert client.post(dry_run,params=params,json={"expected_revision":1}).status_code==409
+            # Retention/deletion of an attempt must not reset the workspace latch.
+            asyncio.run(execute("DELETE FROM morphy_private.privacy_release_gate_attempts WHERE job_id=$1",jid))
             assert client.get(preview,params=params).content==safe.content
             revoked=client.post(review+"/revoke",params=params,json={"expected_revision":1})
             assert revoked.status_code==200,revoked.text
@@ -272,7 +279,15 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
             assert again.json()["revision"]==3
             current[0]=reviewer
             assert client.post(review+"/attest",params=params,json=proof).status_code==422
+            fresh=client.post(review+"/challenge",params=params)
+            assert fresh.status_code==200,fresh.text
+            token2=fresh.json()["challenge"]
+            proof2={"challenge":token2,"signature":base64.b64encode(reviewer_key.sign(base64.b64decode(token2))).decode()}
+            assert client.post(review+"/attest",params=params,json=proof2).status_code==200
             current[0]=actor
+            denied=client.post(dry_run,params=params,json={"expected_revision":3})
+            assert denied.status_code==200,denied.text
+            assert denied.json()=={"status":"withheld","revision":3,"release_enabled":False}
             assert client.get(preview,params=params).headers["x-morphy-privacy-receipt-id"]==receipt_id
             assert client.get(receipt_route,params={"org_id":str(uuid4())}).status_code==404
             assert client.get(f"/api/v2/jobs/{jid}/privacy-receipts/{uuid4()}",params=params).status_code==404
@@ -341,3 +356,51 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
 
 
 
+
+@pytest.mark.skipif(not os.getenv("MORPHY_INTEGRATION_DSN"),reason="requires disposable PostgreSQL")
+def test_live_exposure_latch_atomic_and_rollback():
+    from app.engine.privacy_exposure_latch import consume_evaluation
+
+    async def scenario():
+        dsn=os.environ["MORPHY_INTEGRATION_DSN"]
+        actor=uuid4()
+        setup=await asyncpg.connect(dsn)
+        orgs=[]
+        try:
+            async with setup.transaction():
+                await setup.execute("INSERT INTO auth.users(id) VALUES($1)",actor)
+                await setup.execute("INSERT INTO public.profiles(id,username,display_name) VALUES($1,$2,'Latch fixture')",
+                                    actor,"latch_"+actor.hex[:16])
+                await setup.execute("SELECT set_config('request.jwt.claim.sub',$1,true)",str(actor))
+                for name in ("Latch concurrency fixture","Latch rollback fixture"):
+                    orgs.append(await setup.fetchval("SELECT public.create_workspace($1)",name))
+
+            async def contender():
+                conn=await asyncpg.connect(dsn)
+                try:
+                    async with conn.transaction():
+                        await conn.fetchval("SELECT id FROM public.organizations WHERE id=$1 FOR UPDATE",orgs[0])
+                        return await consume_evaluation(conn,orgs[0],"dry_run_passed")
+                finally:
+                    await conn.close()
+
+            outcomes=await asyncio.gather(*(contender() for _ in range(8)))
+            assert outcomes.count("dry_run_passed")==1
+            assert outcomes.count("withheld")==7
+            transaction=setup.transaction()
+            await transaction.start()
+            try:
+                await setup.fetchval("SELECT id FROM public.organizations WHERE id=$1 FOR UPDATE",orgs[1])
+                assert await consume_evaluation(setup,orgs[1],"withheld")=="withheld"
+            finally:
+                await transaction.rollback()
+            async with setup.transaction():
+                await setup.fetchval("SELECT id FROM public.organizations WHERE id=$1 FOR UPDATE",orgs[1])
+                assert await consume_evaluation(setup,orgs[1],"dry_run_passed")=="dry_run_passed"
+        finally:
+            if orgs:
+                await setup.execute("DELETE FROM public.organizations WHERE id=ANY($1::uuid[])",orgs)
+            await setup.execute("DELETE FROM auth.users WHERE id=$1",actor)
+            await setup.close()
+
+    asyncio.run(scenario())

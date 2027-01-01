@@ -10,7 +10,7 @@ from pydantic import BaseModel,ConfigDict
 from sqlglot.errors import SqlglotError
 from starlette.concurrency import run_in_threadpool
 
-from . import api,job_auth,result_api,release_review,release_gate,quota
+from . import api,job_auth,result_api,release_review,release_gate,quota,privacy_exposure_latch
 from . import release_review_api as reviews,release_attestation_api as attestations
 
 router=APIRouter(prefix="/api/v2",tags=["Staging release dry run"],route_class=api.EngineRoute)
@@ -91,6 +91,10 @@ async def dry_run(job_id:UUID,org_id:UUID,body:DryRun,response:Response,_=Depend
                     fresh,proof,attestations._key(org_id,proof["reviewer_id"]),await attestations._now(conn))
             except release_gate.GateDenied:
                 raise result_api.unavailable() from None
+            # Reserve once per workspace, across all sources/actors/revisions.
+            # A denial consumes the slot too; the decision and reservation
+            # commit atomically, and a failed transaction rolls both back.
+            decision=await privacy_exposure_latch.consume_evaluation(conn,org_id,decision)
             saved=await conn.fetchval("""INSERT INTO morphy_private.privacy_release_gate_attempts
                 (org_id,job_id,revision,actor_id,disposition) VALUES($1,$2,$3,$4,$5)
                 ON CONFLICT(job_id,revision) DO NOTHING RETURNING revision""",
