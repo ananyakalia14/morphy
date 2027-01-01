@@ -204,8 +204,14 @@ def test_synthetic_model_evaluations_for_all_providers(monkeypatch):
                 assert len(calls)==5
                 mode[0]="bad_receipt"
                 assert (await client.post(route,json={"case_id":"aggregate","free_account_confirmed":True})).status_code==503
+                # Six requests consume the generation minute bucket. Move only
+                # this disposable fixture counter into the prior minute to exercise rotation.
+                await conn.execute("UPDATE morphy_private.api_quota_counters SET minute_start=clock_timestamp()-interval '2 minutes' WHERE org_id=$1 AND operation='generate'",org)
                 mode[0]="rotate"
                 assert (await client.post(route,json={"case_id":"aggregate","free_account_confirmed":True})).status_code==409
+                await conn.execute("UPDATE morphy_private.api_quota_counters SET day_count=200 WHERE org_id=$1 AND operation='generate' AND actor_id=$2",org,actor)
+                assert (await client.post(route,json={"case_id":"aggregate","free_account_confirmed":True})).status_code==429
+                assert len(calls)==7
                 history=await client.get(route)
                 assert history.status_code==200,history.text
                 assert len(history.json()["evaluations"])==5
