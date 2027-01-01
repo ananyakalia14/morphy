@@ -1,0 +1,74 @@
+{
+  "banking_financial": {
+    "accounts.account_id": { "category": "NONE", "suggested_action": "ALLOW" },
+    "accounts.bank_account_number": { "category": "FINANCIAL", "suggested_action": "TOKENIZE" },
+    "accounts.ifsc_code": { "category": "FINANCIAL", "suggested_action": "TOKENIZE" },
+    "accounts.upi_id": { "category": "FINANCIAL", "suggested_action": "TOKENIZE" },
+    "accounts.pan_number": { "category": "GOVERNMENT_ID", "suggested_action": "TOKENIZE" },
+    "accounts.balance": { "category": "FINANCIAL", "suggested_action": "TOKENIZE" },
+    "accounts.currency": { "category": "NONE", "suggested_action": "ALLOW" },
+    "accounts.status": { "category": "NONE", "suggested_action": "ALLOW" },
+    "accounts.created_at": { "category": "NONE", "suggested_action": "ALLOW" },
+    "cards.card_id": { "category": "NONE", "suggested_action": "ALLOW" },
+    "cards.card_number": { "category": "FINANCIAL", "suggested_action": "TOKENIZE" },
+    "cards.cvv": { "category": "FINANCIAL", "suggested_action": "TOKENIZE" },
+    "cards.card_brand": { "category": "NONE", "suggested_action": "ALLOW" },
+    "cards.iban": { "category": "FINANCIAL", "suggested_action": "TOKENIZE" }
+  },
+  "crm": {
+    "contacts.contact_id": { "category": "NONE", "suggested_action": "ALLOW" },
+    "contacts.full_name": { "category": "PII", "suggested_action": "MASK" },
+    "contacts.email_address": { "category": "PII", "suggested_action": "MASK" },
+    "contacts.phone_number": { "category": "PII", "suggested_action": "MASK" },
+    "contacts.phone_country_code": { "category": "NONE", "suggested_action": "ALLOW" },
+    "contacts.email_verified": { "category": "NONE", "suggested_action": "ALLOW" },
+    "contacts.region": { "category": "NONE", "suggested_action": "ALLOW" }
+  },
+  "ecommerce": {
+    "orders.order_id": { "category": "NONE", "suggested_action": "ALLOW" },
+    "orders.customer_id": { "category": "NONE", "suggested_action": "ALLOW" },
+    "orders.sku": { "category": "NONE", "suggested_action": "ALLOW" },
+    "orders.quantity": { "category": "NONE", "suggested_action": "ALLOW" },
+    "orders.pan_category": { "category": "NONE", "suggested_action": "ALLOW" },
+    "orders.shipping_address": { "category": "PII", "suggested_action": "MASK" },
+    "orders.order_status": { "category": "NONE", "suggested_action": "ALLOW" }
+  },
+  "healthcare": {
+    "patients.patient_id": { "category": "HEALTHCARE", "suggested_action": "RESTRICT" },
+    "patients.mrn": { "category": "HEALTHCARE", "suggested_action": "RESTRICT" },
+    "patients.date_of_birth": { "category": "PII", "suggested_action": "MASK" },
+    "patients.blood_group": { "category": "HEALTHCARE", "suggested_action": "RESTRICT" },
+    "patients.aadhaar_number": { "category": "GOVERNMENT_ID", "suggested_action": "TOKENIZE" },
+    "patients.diagnosis": { "category": "HEALTHCARE", "suggested_action": "RESTRICT" },
+    "patients.icd10_code": { "category": "HEALTHCARE", "suggested_action": "RESTRICT" },
+    "patients.medication": { "category": "HEALTHCARE", "suggested_action": "RESTRICT" },
+    "patients.notes": { "category": "HEALTHCARE", "suggested_action": "RESTRICT" },
+    "patients.ward_count": { "category": "NONE", "suggested_action": "ALLOW" }
+  },
+  "enterprise_ops": {
+    "employees.employee_id": { "category": "NONE", "suggested_action": "ALLOW" },
+    "employees.service_name": { "category": "NONE", "suggested_action": "ALLOW" },
+    "employees.annual_salary": { "category": "FINANCIAL", "suggested_action": "TOKENIZE" },
+    "employees.profit_margin": { "category": "CONFIDENTIAL_ORG", "suggested_action": "RESTRICT" },
+    "employees.password_hash": { "category": "AUTH_CREDENTIAL", "suggested_action": "DROP" },
+    "employees.password_updated_at": { "category": "NONE", "suggested_action": "ALLOW" },
+    "employees.api_key": { "category": "AUTH_CREDENTIAL", "suggested_action": "DROP" },
+    "employees.api_key_created_at": { "category": "NONE", "suggested_action": "ALLOW" },
+    "employees.jwt_token": { "category": "AUTH_CREDENTIAL", "suggested_action": "DROP" },
+    "employees.token_count": { "category": "NONE", "suggested_action": "ALLOW" },
+    "employees.board_memo": { "category": "CONFIDENTIAL_ORG", "suggested_action": "RESTRICT" },
+    "employees.internal_note": { "category": "CONFIDENTIAL_ORG", "suggested_action": "RESTRICT" }
+  },
+  "adversarial": {
+    "tricky_fields.p_w_d": { "category": "AUTH_CREDENTIAL", "suggested_action": "DROP" },
+    "tricky_fields.em@il": { "category": "PII", "suggested_action": "MASK" },
+    "tricky_fields.custAadhaarNo": { "category": "GOVERNMENT_ID", "suggested_action": "TOKENIZE" },
+    "tricky_fields.x_field_1": { "category": "GOVERNMENT_ID", "suggested_action": "TOKENIZE" },
+    "tricky_fields.x_field_2": { "category": "GOVERNMENT_ID", "suggested_action": "TOKENIZE" },
+    "tricky_fields.pan_fried_items": { "category": "NONE", "suggested_action": "ALLOW" },
+    "tricky_fields.ssn_last4_present": { "category": "NONE", "suggested_action": "ALLOW" },
+    "tricky_fields.secret_santa_opt_in": { "category": "NONE", "suggested_action": "ALLOW" },
+    "tricky_fields.sqli_payload": { "category": "NONE", "suggested_action": "ALLOW" },
+    "tricky_fields.formula_payload": { "category": "NONE", "suggested_action": "ALLOW" }
+  }
+}
