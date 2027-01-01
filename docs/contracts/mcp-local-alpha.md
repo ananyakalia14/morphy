@@ -73,3 +73,10 @@ is exactly {"status":"policy_validated","requires_human_approval":true,
 "execution_enabled":false}. Validation is a current-policy check, not proof
 of target execution success or future permission. Remote/federated execution
 and human approval still require separate design. Use synthetic fixture data.
+
+
+## Optional scoped discovery and metadata search
+
+Set MORPHY_MCP_DISCOVERY_ENABLED=1 and MORPHY_MCP_DISCOVERY_SOURCES to comma-separated organization/source UUID pairs (maximum 100 pairs and 10 workspaces), each source already in MORPHY_MCP_SOURCE_IDS. Set MORPHY_MCP_DISCOVERY_STAGING=1 on the staging backend in addition to jobs enabled. Default tools remain unchanged. list_workspaces and list_data_sources return only operator-configured, currently permitted workspace/source UUIDs and supported configured dialects (PostgreSQL, MySQL, MariaDB, SQLite/CSV); no friendly names, credentials, connection details, or arbitrary organization enumeration. An inaccessible workspace produces no discovery results. Backend candidate lists are bounded and current membership and effective query permission are enforced; the local facade strictly validates response scope.
+
+search_schema requires an approved organization/source pair and a bounded local substring search. It reflects current permitted metadata only, checks mandatory schema quota and reauthorizes source credentials and policy after reflection, and returns up to 25 matching table/column/type triples. Known secret-like identifiers and control characters are omitted, but metadata can still be sensitive; use only synthetic fixtures before external client consent and egress review. No database rows, samples, raw results, SQL execution or approval tools are introduced. MongoDB/ClickHouse/federation are not registered as SQL job discovery sources until their typed authorization contract is released.

@@ -31,8 +31,10 @@ def test_envelope_and_hash_domains():
 def test_mcp_validation_disabled_by_default(monkeypatch):
     monkeypatch.setenv("MORPHY_JOBS_ENABLED","1")
     monkeypatch.delenv("MORPHY_MCP_VALIDATION_STAGING",raising=False)
+    monkeypatch.delenv("MORPHY_MCP_DISCOVERY_STAGING",raising=False)
     with TestClient(app) as client:
         assert client.post("/api/v2/mcp/validate-query",json={"org_id":str(uuid4()),"database_id":str(uuid4()),"sql":"SELECT 1"}).status_code==503
+        assert client.post("/api/v2/mcp/discover-sources",json={"org_id":str(uuid4()),"source_ids":[str(uuid4())]}).status_code==503
 
 
 def test_job_feature_off_by_default(monkeypatch):
@@ -84,6 +86,7 @@ def test_live_job_api(monkeypatch):
         finally: await conn.close()
     monkeypatch.setenv("MORPHY_JOBS_ENABLED","1")
     monkeypatch.setenv("MORPHY_MCP_VALIDATION_STAGING","1")
+    monkeypatch.setenv("MORPHY_MCP_DISCOVERY_STAGING","1")
     monkeypatch.delenv("VERCEL",raising=False)
     current=[actor]
     previous=dict(app.dependency_overrides)
@@ -94,6 +97,22 @@ def test_live_job_api(monkeypatch):
     try:
         with TestClient(app) as client:
             validate="/api/v2/mcp/validate-query"
+            discover="/api/v2/mcp/discover-sources"
+            search="/api/v2/mcp/search-schema"
+            candidates={"org_id":str(org),"source_ids":[str(db),str(uuid4())]}
+            result=client.post(discover,json=candidates)
+            assert result.status_code==200,result.text
+            assert result.json()=={"org_id":str(org),"sources":[{"source_id":str(db),"dialect":"sqlite"}]}
+            assert "no-store" in result.headers["cache-control"]
+            assert client.post(discover,json={**candidates,"org_id":str(uuid4())}).json()["sources"]==[]
+            assert client.post(discover,json={**candidates,"source_ids":[str(db),str(db)]}).status_code==422
+            search_body={"org_id":str(org),"database_id":str(db),"term":"amount"}
+            searched=client.post(search,json=search_body)
+            assert searched.status_code==200,searched.text
+            assert [(m["table"],m["column"]) for m in searched.json()["matches"]]==[("records","amount")]
+            assert "hidden" not in searched.text
+            assert client.post(search,json={**search_body,"term":"private_note"}).json()["matches"]==[]
+            assert client.post(search,json={**search_body,"term":"\u0000"}).status_code==422
             validated=client.post(validate,json=request)
             assert validated.status_code==200,validated.text
             assert validated.json()=={"status":"policy_validated","requires_human_approval":True,"execution_enabled":False}
@@ -119,6 +138,8 @@ def test_live_job_api(monkeypatch):
             assert b"SELECT amount" not in job.request_ciphertext
             assert asyncio.run(job_auth.verify_job(cfg,job)).plan_hash==job.plan_hash
             current[0]=outsider
+            assert client.post(discover,json=candidates).json()["sources"]==[]
+            assert client.post(search,json=search_body).status_code==404
             assert client.post(validate,json=request).status_code==404
             assert client.get(f"/api/v2/jobs/{jid}",params={"org_id":str(org)}).status_code==404
             assert client.post(f"/api/v2/jobs/{jid}/cancel",params={"org_id":str(org)}).status_code==404
@@ -126,6 +147,8 @@ def test_live_job_api(monkeypatch):
             current[0]=actor
             assert client.post(f"/api/v2/jobs/{jid}/cancel",params={"org_id":str(org)}).json()["state"]=="CANCELLED"
             asyncio.run(revoke())
+            assert client.post(discover,json=candidates).json()["sources"]==[]
+            assert client.post(search,json=search_body).status_code==404
             assert client.post(validate,json=request).status_code==404
             assert client.get(f"/api/v2/jobs/{jid}",params={"org_id":str(org)}).status_code==404
             assert client.get("/api/v2/jobs",params={"org_id":str(org)}).json()=={"jobs":[]}
@@ -135,3 +158,10 @@ def test_live_job_api(monkeypatch):
     finally:
         app.dependency_overrides.clear(); app.dependency_overrides.update(previous)
         asyncio.run(cleanup())
+
+def test_schema_search_filters_secret_like_metadata_and_unpermitted_columns():
+    from app.engine.mcp_discovery import find_schema_matches
+    schema={"records":{"amount":"text","private_note":"text","person@example.test":"text","bad":"secret=hidden"}}
+    policy={"table_columns":{"records":["amount","person@example.test","bad"]}}
+    assert find_schema_matches(schema,policy,"records")==[{"table":"records","column":"amount","type":"text"}]
+    assert find_schema_matches(schema,policy,"private")==[]
