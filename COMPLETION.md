@@ -56,3 +56,7 @@ The supported live PostgreSQL query subset is SELECTs, joins, aggregates, non-re
 - Staged result preview shares existing artifact authorization and revocation checks, defaults to withholding all real values until trusted classification/lineage and egress approvals exist. Synthetic positional numeric projection tested. See [contract](docs/contracts/privacy-result-preview.md).
 
 - Draft migration 025 persists metadata-only privacy preview receipts, with actor/job/tenant/epoch authorization and manifest-linked deletion. No production migration applied.
+
+## Five-provider synthetic catalog and workspace probe (draft)
+
+- Gemini and NVIDIA adapters extend the free-account-gated synthetic benchmark; migration 026 extends BYOK settings, with a fixed synthetic admin-only connectivity probe. No live workspace query routing or production credential deployment. See [contract](docs/contracts/provider-catalog-probe.md).

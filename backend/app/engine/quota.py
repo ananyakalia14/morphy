@@ -26,6 +26,11 @@ async def enforce_federation(config, org_id, actor_id, operation):
     await _enforce(config, org_id, actor_id, operation)
 
 
+async def enforce_provider_probe(config,org_id,actor_id):
+    # Probe calls cost provider quota even when optional legacy quotas are off.
+    await _enforce(config,org_id,actor_id,"generate")
+
+
 async def _enforce(config, org_id, actor_id, operation):
     # Import here to avoid the api -> quota -> api dependency cycle.
     from .api import control

@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import os
-import re
+import json
+from dataclasses import asdict
 from uuid import UUID
 
 import asyncpg
@@ -12,8 +13,9 @@ from fastapi import APIRouter,Depends,HTTPException,Response
 from pydantic import BaseModel,ConfigDict,Field,SecretStr,StrictBool
 from typing import Literal
 
-from . import api,job_auth
-from .hosted_benchmark_provider import _CF_MODELS,_GROQ_MODELS
+from . import api,job_auth,quota
+from .hosted_benchmark_provider import _endpoint,_valid_token,explicit_benchmark_provider
+from .model_provider import ProviderUnavailable
 from .result_api import HEADERS
 
 router=APIRouter(prefix="/api/v2/ai",tags=["Staging AI provider configuration"],route_class=api.EngineRoute)
@@ -27,7 +29,7 @@ def enabled():
 
 class ProviderSettings(BaseModel):
     model_config=ConfigDict(extra="forbid")
-    provider:Literal["groq","cloudflare","openrouter"]
+    provider:Literal["groq","cloudflare","openrouter","gemini","nvidia"]
     model:str=Field(min_length=1,max_length=200)
     account_id:str|None=Field(default=None,max_length=32)
     api_key:SecretStr=Field(min_length=1,max_length=4096)
@@ -37,14 +39,13 @@ class ProviderSettings(BaseModel):
 def validate_settings(body):
     if body.free_account_confirmed is not True:
         raise HTTPException(422,"Free-account confirmation required.")
-    valid=(body.provider=="groq" and body.model in _GROQ_MODELS and body.account_id is None or
-           body.provider=="cloudflare" and body.model in _CF_MODELS and
-           isinstance(body.account_id,str) and re.fullmatch(r"[a-fA-F0-9]{32}",body.account_id) or
-           body.provider=="openrouter" and body.account_id is None and
-           re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+:free",body.model))
     key=body.api_key.get_secret_value()
-    if not valid or not key or not key.isascii() or any(ord(c)<=32 or ord(c)>126 for c in key):
-        raise HTTPException(422,"Invalid or unsupported free-provider configuration.")
+    try:
+        _endpoint(body.provider,body.model,body.account_id)
+        if not _valid_token(key):
+            raise ValueError
+    except (ValueError,TypeError):
+        raise HTTPException(422,"Invalid or unsupported free-provider configuration.") from None
     return key
 
 
@@ -135,3 +136,78 @@ async def delete_config(org_id:UUID,response:Response,_=Depends(enabled),actor=D
             return _public(None)
     finally:
         await conn.close()
+
+
+class ProbeRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    free_account_confirmed:StrictBool
+
+
+def probe_enabled():
+    enabled()
+    if os.getenv("MORPHY_PROVIDER_PROBE_STAGING")!="1":
+        raise HTTPException(503,"Workspace provider probe disabled.")
+
+
+async def _probe_config(config,org_id,actor):
+    conn=await api.control(config)
+    try:
+        async with conn.transaction():
+            await _admin(conn,org_id,actor)
+            row=await conn.fetchrow("""SELECT provider,model,account_id,encrypted_key,key_version,revision
+                FROM morphy_private.workspace_ai_provider WHERE org_id=$1""",org_id)
+            if not row:
+                raise HTTPException(404,"Workspace provider unavailable.")
+            return dict(row)
+    finally:
+        await conn.close()
+
+
+@router.post("/workspaces/{org_id}/provider/probe")
+async def probe_provider(org_id:UUID,body:ProbeRequest,response:Response,_=Depends(probe_enabled),
+                         actor=Depends(api.identity),config=Depends(api.settings)):
+    response.headers.update(HEADERS)
+    if body.free_account_confirmed is not True:
+        raise HTTPException(422,"Confirm free account and disabled automatic billing.")
+    snapshot=await _probe_config(config,org_id,actor)
+    # Mandatory durable quota, sharing the existing generation bucket.
+    await quota.enforce_provider_probe(config,org_id,actor)
+    if await _probe_config(config,org_id,actor)!=snapshot:
+        raise HTTPException(409,"Provider configuration changed.")
+    try:
+        key=open_key(config.encryption_key,org_id,snapshot["provider"],snapshot["model"],
+                     snapshot["account_id"],snapshot["encrypted_key"],snapshot["key_version"])
+        events=[]
+        engine=explicit_benchmark_provider(snapshot["provider"],snapshot["model"],key,
+                                           snapshot["account_id"],max_tokens=128,receipt_sink=events.append)
+        # No question, schema, sample data, results, or other user content.
+        answer=await engine.complete([{"role":"user","content":'Return only the JSON object {"ok":true}.'}])
+    except (ProviderUnavailable,ValueError,TypeError):
+        raise HTTPException(503,"Synthetic provider probe unavailable.") from None
+    try:
+        parsed=json.loads(answer,object_pairs_hook=list)
+        ok=(type(parsed) is list and len(parsed)==1 and type(parsed[0]) is tuple
+            and parsed[0][0]=="ok" and parsed[0][1] is True)
+    except (ValueError,TypeError,RecursionError):
+        ok=False
+    if (len(events)!=2 or events[0].status!="dispatch_attempted" or
+        events[1].status!="http_response_received" or events[0].receipt_id!=events[1].receipt_id or
+        events[0].payload_sha256!=events[1].payload_sha256):
+        raise HTTPException(503,"Synthetic provider receipt unavailable.")
+    conn=await api.control(config)
+    try:
+        async with conn.transaction():
+            # Recheck current admin and exact config (incl. ciphertext), no stale
+            # status after rotation/deletion. No DB lock across outbound I/O.
+            await conn.fetchval("SELECT id FROM public.organizations WHERE id=$1 FOR UPDATE",org_id)
+            await _admin(conn,org_id,actor)
+            current=await conn.fetchrow("""SELECT provider,model,account_id,encrypted_key,key_version,revision
+                FROM morphy_private.workspace_ai_provider WHERE org_id=$1 FOR UPDATE""",org_id)
+            if not current or dict(current)!=snapshot:
+                raise HTTPException(409,"Provider configuration changed.")
+            await conn.execute("SELECT morphy_private.log($1,'ai.provider_probed',$1)",org_id)
+    finally:
+        await conn.close()
+    return {"provider":snapshot["provider"],"model":snapshot["model"],"revision":snapshot["revision"],
+            "probe_status":"RESPONDED" if ok else "RESPONDED_UNEXPECTED_FORMAT",
+            "synthetic_only":True,"inference_enabled":False,"privacy_receipt":asdict(events[-1])}

@@ -17,6 +17,8 @@ def enabled(monkeypatch):
     monkeypatch.setenv("MORPHY_CF_AI_TOKEN","fixture-secret")
     monkeypatch.setenv("MORPHY_CF_ACCOUNT_ID","a"*32)
     monkeypatch.setenv("MORPHY_OPENROUTER_API_KEY","fixture-secret")
+    monkeypatch.setenv("MORPHY_GEMINI_API_KEY","fixture-secret")
+    monkeypatch.setenv("MORPHY_NVIDIA_API_KEY","fixture-secret")
     monkeypatch.delenv("VERCEL",raising=False)
 
 
@@ -32,6 +34,8 @@ def test_hosted_gate_does_not_change_live_provider(monkeypatch):
     ("groq","openai/gpt-oss-20b","https://api.groq.com/openai/v1/chat/completions"),
     ("cloudflare","@cf/google/gemma-4-26b-a4b-it","https://api.cloudflare.com/client/v4/accounts/"+"a"*32+"/ai/v1/chat/completions"),
     ("openrouter","vendor/model:free","https://openrouter.ai/api/v1/chat/completions"),
+    ("gemini","gemini-2.5-flash-lite","https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
+    ("nvidia","nvidia/nemotron-3.5-lightning-30b-a3b","https://integrate.api.nvidia.com/v1/chat/completions"),
 ])
 def test_fixed_endpoint_and_json_contract(monkeypatch,enabled,provider,model,url):
     def handle(req):
@@ -49,7 +53,7 @@ def test_fixed_endpoint_and_json_contract(monkeypatch,enabled,provider,model,url
 
 
 @pytest.mark.parametrize("provider,model",[("openrouter","vendor/paid"),("openrouter","openrouter/free"),
-    ("cloudflare","@cf/paid/model"),("groq","unknown"),("unknown","x")])
+    ("cloudflare","@cf/paid/model"),("groq","unknown"),("gemini","unknown"),("nvidia","unknown"),("unknown","x")])
 def test_unapproved_models_rejected(enabled,provider,model):
     with pytest.raises(ProviderUnavailable):
         hosted.create_benchmark_provider(provider,model)
@@ -78,3 +82,26 @@ def test_cloudflare_invalid_account_and_vercel_rejected(enabled,monkeypatch):
     monkeypatch.setenv("VERCEL","1")
     with pytest.raises(ProviderUnavailable):
         hosted.create_benchmark_provider("groq","openai/gpt-oss-20b")
+
+
+def test_workspace_account_not_environment_and_probe_budget(enabled,monkeypatch):
+    calls=[]
+    def handler(req):
+        calls.append(req)
+        assert str(req.url)=="https://api.cloudflare.com/client/v4/accounts/"+"b"*32+"/ai/v1/chat/completions"
+        assert req.headers["authorization"]=="Bearer explicit-fixture"
+        assert json.loads(req.content)["max_tokens"]==128
+        return httpx.Response(200,json={"choices":[{"message":{"content":'{"ok":true}'}}]})
+    original=httpx.AsyncClient
+    monkeypatch.setattr(hosted.httpx,"AsyncClient",lambda **kw:original(transport=httpx.MockTransport(handler),**kw))
+    p=hosted.explicit_benchmark_provider("cloudflare","@cf/google/gemma-4-26b-a4b-it",
+                                   "explicit-fixture","b"*32,max_tokens=128)
+    assert "explicit-fixture" not in repr(p) and "b"*32 not in repr(p)
+    assert asyncio.run(p.complete([{"role":"user","content":"synthetic"}]))=='{"ok":true}'
+    assert len(calls)==1
+    with pytest.raises(ProviderUnavailable):
+        hosted.explicit_benchmark_provider("gemini","gemini-2.5-flash-lite","fixture","b"*32)
+    monkeypatch.delenv("MORPHY_BENCHMARK_FREE_ACCOUNT_CONFIRMED",raising=False)
+    with pytest.raises(ProviderUnavailable):
+        asyncio.run(p.complete([{"role":"user","content":"synthetic"}]))
+    assert len(calls)==1

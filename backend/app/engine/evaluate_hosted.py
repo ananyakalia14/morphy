@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from .evaluate_guarded import case_result,summary,checkpoint
 from .evaluation_fixture import VERSION,fixture,stratified
-from .hosted_benchmark_provider import RequestBudget,create_benchmark_provider
+from .hosted_benchmark_provider import RequestBudget,create_benchmark_provider,PROVIDERS
 
 
 async def run(provider_name,model,per_category,request_limit,output,*,include_synthetic_payload=False,mask_synthetic_names=False):
@@ -58,7 +58,7 @@ async def run(provider_name,model,per_category,request_limit,output,*,include_sy
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--provider",choices=["groq","cloudflare","openrouter"],required=True)
+    parser.add_argument("--provider",choices=PROVIDERS,required=True)
     parser.add_argument("--model",required=True)
     parser.add_argument("--per-category",type=int,choices=range(1,21),default=1)
     parser.add_argument("--request-limit",type=int,choices=range(1,51),default=30)
