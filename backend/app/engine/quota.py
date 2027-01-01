@@ -31,6 +31,11 @@ async def enforce_provider_probe(config,org_id,actor_id):
     await _enforce(config,org_id,actor_id,"generate")
 
 
+async def enforce_mcp_validation(config,org_id,actor_id):
+    # Mandatory quota for potentially expensive target metadata reflection.
+    await _enforce(config,org_id,actor_id,"job_submit")
+
+
 async def _enforce(config, org_id, actor_id, operation):
     # Import here to avoid the api -> quota -> api dependency cycle.
     from .api import control

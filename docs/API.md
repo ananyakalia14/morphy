@@ -143,3 +143,7 @@ See [provider catalog and probe contract](contracts/provider-catalog-probe.md). 
 ### MCP protected job metadata (staging draft)
 
 See [local MCP contract](contracts/mcp-local-alpha.md). Operator allowlisted existing SQL jobs can expose status and withheld-only preview/receipt metadata through local stdio. No execution, raw results or exports are exposed.
+
+### MCP policy-only draft validation (staging draft)
+
+`POST /api/v2/mcp/validate-query` with `org_id`, `database_id`, `sql` requires current actor and read policy, mandatory quota and staging flags. Returns policy validation only; never a job or approval. See [MCP contract](contracts/mcp-local-alpha.md).

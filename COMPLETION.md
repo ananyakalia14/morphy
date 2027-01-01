@@ -64,3 +64,5 @@ The supported live PostgreSQL query subset is SELECTs, joins, aggregates, non-re
 ## Protected MCP metadata tools (draft)
 
 - Optional local MCP job status and withheld-only preview/receipt tools require exact operator-approved workspace/source/job triples and existing actor authorization. Raw data, SQL submission, execution and exports remain unavailable. See [MCP contract](docs/contracts/mcp-local-alpha.md).
+
+- Optional MCP `validate_query` compiles a bounded draft under current source authorization and mandatory quota, then rechecks policy under lock. No execution or approval grant; no migration.
