@@ -139,3 +139,7 @@ See [privacy result preview contract](contracts/privacy-result-preview.md). This
 ### Staging workspace provider probe (draft)
 
 See [provider catalog and probe contract](contracts/provider-catalog-probe.md). Admin-only, synthetic-only, default disabled; no live data egress.
+
+### MCP protected job metadata (staging draft)
+
+See [local MCP contract](contracts/mcp-local-alpha.md). Operator allowlisted existing SQL jobs can expose status and withheld-only preview/receipt metadata through local stdio. No execution, raw results or exports are exposed.

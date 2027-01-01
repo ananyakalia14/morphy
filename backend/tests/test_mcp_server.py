@@ -79,3 +79,125 @@ def test_sdk_protocol_tool_list_and_call():
             payload=result.structured_content or json.loads(result.content[0].text)
             assert payload["tables"]=={"records":{"amount":"text"}}
     asyncio.run(scenario())
+
+
+
+def fixture_client(monkeypatch, *, preview=None, preview_headers=None, job_override=None, receipt_override=None):
+    from app.mcp_server import _WITHHELD_BODY,_WITHHELD_DIGEST,_PRIVACY_POLICY
+    org,source,job,receipt=(uuid4() for _ in range(4))
+    calls=[]
+    def handler(req):
+        calls.append(req)
+        assert req.method=="GET" and req.headers["authorization"]=="Bearer fixture-token"
+        assert str(req.url.params["org_id"])==str(org)
+        assert req.url.host=="127.0.0.1"
+        if req.url.path==f"/api/v2/jobs/{job}":
+            record={"id":str(job),"org_id":str(org),"database_id":str(source),"state":"SUCCEEDED",
+                    "cancel_requested":False,"internal":"secret-marker"}
+            return httpx.Response(200,json={**record,**(job_override or {})})
+        if req.url.path==f"/api/v2/jobs/{job}/privacy-preview":
+            headers={"X-Morphy-Privacy-Policy":_PRIVACY_POLICY,
+                     "X-Morphy-Privacy-SHA256":_WITHHELD_DIGEST,
+                     "X-Morphy-Privacy-Receipt-ID":str(receipt)}
+            return httpx.Response(200,content=preview if preview is not None else _WITHHELD_BODY,
+                                  headers={**headers,**(preview_headers or {})})
+        assert req.url.path==f"/api/v2/jobs/{job}/privacy-receipts/{receipt}"
+        record={"id":str(receipt),"job_id":str(job),"org_id":str(org),"event":"preview_prepared",
+                "disposition":"withheld","policy_version":_PRIVACY_POLICY,
+                "response_sha256":_WITHHELD_DIGEST,"raw":"secret-marker"}
+        return httpx.Response(200,json={**record,**(receipt_override or {})})
+    orig=httpx.AsyncClient
+    monkeypatch.setattr("app.mcp_server.httpx.AsyncClient",
+                        lambda **kw:orig(transport=httpx.MockTransport(handler),**kw))
+    client=EngineClient("http://localhost:8000","fixture-token",frozenset({source}),
+                        frozenset({(org,source,job)}))
+    return client,tuple(map(str,(org,source,job))),str(receipt),calls
+
+
+def test_approved_job_status_and_receipt(monkeypatch):
+    c,args,receipt,calls=fixture_client(monkeypatch)
+    assert asyncio.run(c.get_job_status(*args))=={"job_id":args[2],"state":"SUCCEEDED","cancel_requested":False}
+    preview=asyncio.run(c.get_privacy_preview(*args))
+    assert preview["status"]=="withheld" and preview["rows"]==[] and preview["columns"]==[]
+    assert preview["privacy_receipt"]["id"]==receipt
+    stored=asyncio.run(c.get_privacy_receipt(*args,receipt))
+    assert stored["id"]==receipt and stored["response_sha256"]==preview["privacy_receipt"]["response_sha256"]
+    assert "secret-marker" not in repr((preview,stored))
+    assert len(calls)==5
+    with pytest.raises(MCPUnavailable):
+        asyncio.run(c.get_privacy_preview(str(uuid4()),args[1],args[2]))
+    with pytest.raises(MCPUnavailable):
+        asyncio.run(c.get_privacy_receipt(*args,"invalid"))
+    assert len(calls)==5
+
+
+@pytest.mark.parametrize("preview,headers",[
+    (b'{"columns":["name"],"rows":[["secret-marker"]],"status":"projected"}',None),
+    (b'{"columns":[],"rows":[],"status":"withheld","hidden":"secret-marker"}',None),
+    (None,{"X-Morphy-Privacy-SHA256":"bad"}),
+    (None,{"X-Morphy-Privacy-Policy":"unknown"}),
+    (None,{"X-Morphy-Privacy-Receipt-ID":"invalid"}),
+    (b"x"*4097,None),
+])
+def test_unexpected_privacy_responses_fail_closed(monkeypatch,preview,headers):
+    c,args,receipt,calls=fixture_client(monkeypatch,preview=preview,preview_headers=headers)
+    with pytest.raises(MCPUnavailable) as err:
+        asyncio.run(c.get_privacy_preview(*args))
+    assert "secret-marker" not in str(err.value)
+    assert len(calls)==2
+
+
+@pytest.mark.parametrize("override",[{"state":"RUNNING"},{"cancel_requested":True},
+                                     {"database_id":str(uuid4())},{"org_id":str(uuid4())}])
+def test_status_rejects_preview_before_fetch(monkeypatch,override):
+    c,args,receipt,calls=fixture_client(monkeypatch,job_override=override)
+    with pytest.raises(MCPUnavailable):
+        asyncio.run(c.get_privacy_preview(*args))
+    assert len(calls)==1
+
+
+@pytest.mark.parametrize("override",[{"job_id":str(uuid4())},{"disposition":"projected"},{"response_sha256":"bad"}])
+def test_receipt_wrong_job_or_disposition_rejected(monkeypatch,override):
+    c,args,receipt,calls=fixture_client(monkeypatch,receipt_override=override)
+    with pytest.raises(MCPUnavailable):
+        asyncio.run(c.get_privacy_receipt(*args,receipt))
+    assert len(calls)==2
+
+
+def test_result_tools_operator_config(monkeypatch):
+    org,source,job=(uuid4() for _ in range(3))
+    monkeypatch.setenv("MORPHY_MCP_LOCAL_ENABLED","1")
+    monkeypatch.setenv("MORPHY_MCP_USER_TOKEN","fixture-token")
+    monkeypatch.setenv("MORPHY_MCP_SOURCE_IDS",str(source))
+    monkeypatch.delenv("VERCEL",raising=False)
+    monkeypatch.delenv("MORPHY_MCP_RESULT_TOOLS_ENABLED",raising=False)
+    assert not load_client().approved_jobs
+    monkeypatch.setenv("MORPHY_MCP_RESULT_TOOLS_ENABLED","1")
+    monkeypatch.setenv("MORPHY_MCP_RESULT_JOBS",f"{org}/{source}/{job}")
+    assert load_client().approved_jobs==frozenset({(org,source,job)})
+    monkeypatch.setenv("MORPHY_MCP_RESULT_JOBS",f"{org}/{uuid4()}/{job}")
+    with pytest.raises(MCPUnavailable):
+        load_client()
+
+
+def test_sdk_protected_tools_list_and_call(monkeypatch):
+    from mcp import Client
+    c,args,receipt,calls=fixture_client(monkeypatch)
+    async def scenario():
+        async with Client(build_server(c)) as client:
+            listing=await client.list_tools()
+            assert {t.name for t in listing.tools}=={"get_schema","generate_query","get_job_status",
+                                                       "get_privacy_preview","get_privacy_receipt"}
+            result=await client.call_tool("get_privacy_preview",dict(zip(("org_id","source_id","job_id"),args)))
+            assert not result.is_error
+            payload=result.structured_content or json.loads(result.content[0].text)
+            assert payload["privacy_receipt"]["id"]==receipt and payload["rows"]==[]
+    asyncio.run(scenario())
+
+
+def test_preview_wire_contract_matches_backend():
+    from app.mcp_server import _WITHHELD_BODY,_WITHHELD_DIGEST,_PRIVACY_POLICY
+    from app.engine.privacy_results import protect_result
+    actual=protect_result(json.dumps({"columns":["name"],"rows":[["synthetic"]],"row_count":1}).encode())
+    assert actual.body==_WITHHELD_BODY
+    assert actual.sha256==_WITHHELD_DIGEST and actual.policy_version==_PRIVACY_POLICY

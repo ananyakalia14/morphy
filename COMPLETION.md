@@ -60,3 +60,7 @@ The supported live PostgreSQL query subset is SELECTs, joins, aggregates, non-re
 ## Five-provider synthetic catalog and workspace probe (draft)
 
 - Gemini and NVIDIA adapters extend the free-account-gated synthetic benchmark; migration 026 extends BYOK settings, with a fixed synthetic admin-only connectivity probe. No live workspace query routing or production credential deployment. See [contract](docs/contracts/provider-catalog-probe.md).
+
+## Protected MCP metadata tools (draft)
+
+- Optional local MCP job status and withheld-only preview/receipt tools require exact operator-approved workspace/source/job triples and existing actor authorization. Raw data, SQL submission, execution and exports remain unavailable. See [MCP contract](docs/contracts/mcp-local-alpha.md).
