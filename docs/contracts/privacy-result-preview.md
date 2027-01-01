@@ -30,3 +30,7 @@ user or model-provided labels/allowlists as trusted classifications.
 
 No new migration, hosted provider, agent execution permission or raw result
 egress is enabled.
+
+## Durable preview receipts (stacked draft)
+
+Migration 025 creates a private, RLS-enabled table with no public/anon/authenticated/service_role grants. After final locked authorization, the server records a metadata-only prepared-response receipt, deduplicated per actor, job, artifact epoch, policy and safe-body digest. The preview includes X-Morphy-Privacy-Receipt-ID. `GET /api/v2/jobs/{job_id}/privacy-receipts/{receipt_id}?org_id=...` reauthorizes the same result and requires the original receipt actor; mismatches and revoked/expired access are denied. Deleting the result manifest, job or actor cascades receipt deletion. No raw SQL, question, cell, column label or original artifact hash is stored. A receipt confirms response preparation, not delivery, anonymity or tamper-evidence. Staging gate remains off.
