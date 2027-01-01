@@ -6,6 +6,7 @@ A classification of NONE is not evidence that a field is safe to disclose.
 from dataclasses import dataclass, field
 from typing import Mapping
 
+from .privacy_inference import simple_governed_projection
 from .lineage import analyze_query_lineage, annotate_lineage_sensitivity
 from .sensitivity import classify_schema
 
@@ -20,6 +21,7 @@ class OutputAssessment:
     category: str
     unresolved: bool
     cardinality: bool
+    direct: bool = False
 
 
 @dataclass(frozen=True)
@@ -27,6 +29,7 @@ class PrivacyAssessment:
     # Even categories and positions are private internal metadata.
     columns: tuple[OutputAssessment, ...] = field(default=(), repr=False)
     complete: bool = False
+    simple_projection: bool = False
 
 
 def assess_query(compiled, schema, *, dialect, source_id):
@@ -63,9 +66,14 @@ def assess_query(compiled, schema, *, dialect, source_id):
                           or annotation.inherited_category == "UNKNOWN_UNRESOLVED"
                           or not column.source_columns)
             columns.append(OutputAssessment(position, annotation.inherited_category,
-                                            unresolved, column.tracks_row_cardinality))
+                                            unresolved, column.tracks_row_cardinality,
+                                            column.is_direct and len(column.source_columns)==1
+                                            and not (column.is_aggregate or column.is_calculated
+                                                     or column.is_window or column.is_literal
+                                                     or column.has_set_operation)))
         return PrivacyAssessment(tuple(columns),
-                                 not lineage.has_unresolved and not any(c.unresolved for c in columns))
+                                 not lineage.has_unresolved and not any(c.unresolved for c in columns),
+                                 simple_governed_projection(compiled,dialect))
     except Exception:
         # This optional advisory path must never emit raw SQL, schema or error detail.
         return PrivacyAssessment()

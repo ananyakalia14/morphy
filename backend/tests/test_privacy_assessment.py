@@ -22,6 +22,8 @@ def test_governed_alias_and_calculation_inherit_sensitivity(dialect):
     assert report.columns[0].category == "PII"
     assert report.columns[1].category == "PII"
     assert report.columns[2].category == "NONE"
+    assert report.columns[0].direct and report.columns[2].direct
+    assert not report.columns[1].direct
     assert "email" not in repr(report)
     assert "private" not in repr(report)
 
