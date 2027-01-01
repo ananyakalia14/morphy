@@ -68,6 +68,11 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
     async def setup():
         conn=await asyncpg.connect(dsn)
         try:
+            assert await conn.fetchval("SELECT relrowsecurity FROM pg_class WHERE oid='morphy_private.result_privacy_receipts'::regclass")
+            for role in ('anon','authenticated','service_role'):
+                if await conn.fetchval("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=$1)",role):
+                    for privilege in ('SELECT','INSERT','UPDATE','DELETE'):
+                        assert not await conn.fetchval("SELECT has_table_privilege($1::name,'morphy_private.result_privacy_receipts',$2::text)",role,privilege)
             async with conn.transaction():
                 for user in (actor,outsider):
                     await conn.execute("INSERT INTO auth.users(id) VALUES($1)",user)
@@ -156,6 +161,16 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
             assert safe.json()=={"status":"withheld","columns":[],"rows":[]}
             assert safe.headers["x-morphy-privacy-sha256"]==hashlib.sha256(safe.content).hexdigest()
             assert "no-store" in safe.headers["cache-control"]
+            receipt_id=safe.headers["x-morphy-privacy-receipt-id"]
+            receipt_route=f"/api/v2/jobs/{jid}/privacy-receipts/{receipt_id}"
+            receipt=client.get(receipt_route,params=params)
+            assert receipt.status_code==200,receipt.text
+            assert receipt.json()["response_sha256"]==hashlib.sha256(safe.content).hexdigest()
+            assert receipt.json()["event"]=="preview_prepared" and receipt.json()["disposition"]=="withheld"
+            assert "no-store" in receipt.headers["cache-control"]
+            assert client.get(preview,params=params).headers["x-morphy-privacy-receipt-id"]==receipt_id
+            assert client.get(receipt_route,params={"org_id":str(uuid4())}).status_code==404
+            assert client.get(f"/api/v2/jobs/{jid}/privacy-receipts/{uuid4()}",params=params).status_code==404
             assert client.get(preview,params={"org_id":str(uuid4())}).status_code==404
             assert client.get(route,params={"org_id":str(uuid4())}).status_code==404
             request={"org_id":str(org),"job_id":str(jid),"format":"csv"}
@@ -175,6 +190,7 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
             import pyarrow.parquet as pq
             assert pq.read_table(io.BytesIO(p.content)).to_pydict()=={"name":["=1+1"],"amount":[20]}
             current[0]=outsider
+            assert client.get(receipt_route,params=params).status_code==404
             assert client.get(preview,params=params).status_code==404
             assert client.get(route,params=params).status_code==404
             assert client.get(download,params=params).status_code==404
@@ -203,6 +219,7 @@ def test_live_result_and_exports(monkeypatch,tmp_path):
             asyncio.run(execute("UPDATE morphy_private.result_manifests SET created_at=clock_timestamp()-interval '2 hours',expires_at=clock_timestamp()-interval '1 hour' WHERE job_id=$1",jid))
             assert client.get(route,params=params).status_code==404
             assert client.get(preview,params=params).status_code==404
+            assert client.get(receipt_route,params=params).status_code==404
             assert client.get(download,params=params).status_code==404
     finally:
         app.dependency_overrides.clear();app.dependency_overrides.update(previous)
