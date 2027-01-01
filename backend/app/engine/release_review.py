@@ -2,7 +2,8 @@
 from . import export_codec, privacy_assessment
 from .privacy_egress import inspect_text
 
-VERSION = "release-review-v1"
+VERSION = "release-review-v2"
+MINIMUM_ROWS=5
 
 
 class ReviewDenied(ValueError):
@@ -21,13 +22,13 @@ def candidate_positions(payload, assessment, positions, request_row_cardinality)
         or any(type(i) is not int or not 0<=i<len(columns) for i in positions)
         or len(set(positions))!=len(positions) or request_row_cardinality is not True
         or not isinstance(assessment, privacy_assessment.PrivacyAssessment)
-        or not assessment.complete or len(assessment.columns)!=len(columns)
-        or not rows):
+        or not assessment.complete or not assessment.simple_projection
+        or len(assessment.columns)!=len(columns) or len(rows)<MINIMUM_ROWS):
         raise ReviewDenied()
     for i in positions:
         column=assessment.columns[i]
         if (column.position!=i or column.category!="NONE" or column.unresolved
-            or column.cardinality):
+            or not column.direct or column.cardinality):
             raise ReviewDenied()
         for row in rows:
             value=row[i]

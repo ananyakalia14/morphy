@@ -89,3 +89,9 @@ def test_independent_audit_patterns_block(text,category):
     assert category in inspect_text(text)
     with pytest.raises(EgressBlocked):
         prepare_egress(envelope(text))
+
+@pytest.mark.parametrize("text,known",[("\u0410da","Ada"),("Ada","\u0410da"),("\u1d00da","Ada")])
+def test_known_confusables_block_in_both_directions(text,known):
+    assert "known_sensitive_value" in inspect_text(text,sensitive_values=(known,))
+    with pytest.raises(EgressBlocked):
+        prepare_egress(envelope(text),sensitive_values=(known,))

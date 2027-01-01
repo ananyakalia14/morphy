@@ -128,6 +128,7 @@ class DuckDbAdapter:
             lease.secret_uri_or_payload, lease.database_id, root_dir=self._root_dir
         )
         conn = await asyncio.to_thread(self._open_connection, path)
+        await self.close()
         self._lease = lease
         self._path = path
         self._conn = conn
