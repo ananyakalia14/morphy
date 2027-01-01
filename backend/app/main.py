@@ -30,6 +30,8 @@ from .engine.federation.api import router as federation_router
 app.include_router(federation_router)
 from .engine.provider_settings import router as provider_settings_router
 app.include_router(provider_settings_router)
+from .engine.provider_evaluation_api import router as provider_evaluation_router
+app.include_router(provider_evaluation_router)
 from .engine.mcp_validation import router as mcp_validation_router
 app.include_router(mcp_validation_router)
 from .engine.release_review_api import router as release_review_router
