@@ -17,13 +17,13 @@
     "MORPHY_ENGINE_ORIGIN": ""
   },
   "observability": {
-    "enabled": true,
+    "enabled": false,
     "logs": {
-      "enabled": true,
+      "enabled": false,
       "invocation_logs": false
     },
     "traces": {
-      "enabled": true
+      "enabled": false
     }
   }
 }
