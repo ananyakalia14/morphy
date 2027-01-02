@@ -1,0 +1,7 @@
+# Staging cross-query exposure latch
+
+A conservative workspace-wide single-evaluation latch supplements the release dry-run gate. The first fully authorized, evaluated result consumes the allowance whether its local outcome is dry_run_passed or withheld. All later evaluated outcomes are indistinguishably withheld, regardless of source aliases, actor, reviewer, job, revision or result. An initial rejected/unauthorized request consumes nothing. The atomic INSERT ON CONFLICT happens under the workspace lock in the same transaction as the dry-run attempt and audit. Rollback does not consume the slot.
+
+The private table stores only workspace ID and consumed timestamp. It references the workspace rather than source/job/actor, so those deletions, policy revocations, retention and key rotation cannot reset the slot. Migration 030 conservatively backfills prior recorded evaluations. There is no reset endpoint, sliding window, daily renewal, or configurable budget. Workspace deletion cascades the latch.
+
+This is an intentionally restrictive staging control, not a production privacy-accounting scheme, differential privacy, or a proof against all semantic attacks (including new workspace creation, out-of-band knowledge and prior access). It enforces a finite exposure decision for this dry-run surface only. No active result release or external provider/MCP dispatch is introduced. A reviewed destination-bound release contract and explicit privacy accounting policy are still required before enabling external disclosure.

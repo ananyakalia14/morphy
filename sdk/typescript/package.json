@@ -1,0 +1,14 @@
+{
+  "name": "@morphy/sdk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Thin typed TypeScript SDK interface for MORPHY's confirmed HTTP contracts.",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit false --outDir dist",
+    "test": "tsc --noEmit false --outDir dist && node --test test/sdk.test.mjs"
+  }
+}

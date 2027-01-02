@@ -3,6 +3,10 @@ import { Activity } from "./Activity";
 import { LiveEngine } from "./LiveEngine";
 import { SavedQueries, Dashboards } from "./Library";
 import { CliPromoSection } from "./CliPromoSection";
+import { ProviderSettings } from "./ProviderSettings";
+import { PrivacyReceiptPanel } from "./PrivacyReceiptPanel";
+import { GovernancePanel } from "./GovernancePanel";
+import { McpSetupPanel } from "./McpSetupPanel";
 import { useCallback, useEffect, useState } from "react";
 import {
   Menu,
@@ -21,6 +25,9 @@ import {
   Copy,
   Check,
   ExternalLink,
+  ShieldCheck,
+  GitMerge,
+  Plug,
 } from "lucide-react";
 import {
   rpc,
@@ -627,6 +634,9 @@ export function Workspace({
       else if (h === "#team") setTab("People");
       else if (h === "#queries") setTab("Saved queries");
       else if (h === "#governance") setTab("Roles & access");
+      else if (h === "#privacy") setTab("Privacy receipts");
+      else if (h === "#jobs" || h === "#federation") setTab("Jobs & federation");
+      else if (h === "#mcp") setTab("MCP setup");
       else if (h === "#activity") setTab("Activity");
       else if (h === "#workspace" || h === "") setTab("Home");
     };
@@ -778,6 +788,9 @@ export function Workspace({
     { id: "People", label: "Team", badge: `${people.length}`, icon: Users },
     { id: "Saved queries", label: "Saved queries", icon: FileCode },
     { id: "Dashboards", label: "Dashboards", icon: LayoutDashboard },
+    { id: "Privacy receipts", label: "Privacy receipts", badge: "MASK", icon: ShieldCheck },
+    { id: "Jobs & federation", label: "Jobs & federation", badge: "V2", icon: GitMerge },
+    { id: "MCP setup", label: "MCP setup", icon: Plug },
     ...(admin
       ? [
           { id: "Roles & access", label: "Settings", badge: "RBAC", icon: Settings },
@@ -1087,7 +1100,14 @@ export function Workspace({
             />
           ) : tab === "Dashboards" ? (
             <Dashboards org={org.id} me={me} sources={sources} />
+          ) : tab === "Privacy receipts" ? (
+            <PrivacyReceiptPanel org={org.id} />
+          ) : tab === "Jobs & federation" ? (
+            <GovernancePanel org={org.id} sources={sources} admin={admin} />
+          ) : tab === "MCP setup" ? (
+            <McpSetupPanel />
           ) : tab === "Roles & access" && admin ? (
+            <>
             <div className="columns">
               <section className="panel">
                 <h2>Roles & sources</h2>
@@ -1138,6 +1158,8 @@ export function Workspace({
                 )}
               </section>
             </div>
+            <ProviderSettings org={org.id} />
+            </>
           ) : (
             <div className="columns">
               <section className="panel">

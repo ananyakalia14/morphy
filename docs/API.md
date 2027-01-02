@@ -131,3 +131,19 @@ Limits are 1 MB per upload, 20,000 rows, 64 flat columns and 16 MB declared expa
 ## Frozen v1 contract and examples
 
 See [contracts/README.md](contracts/README.md), [generated OpenAPI snapshot](contracts/openapi.v1.json), and [synthetic response fixtures](contracts/fixtures.v1.json). This records the shipped v1 surface, not proposed v2 endpoints.
+
+### External result privacy preview (staging draft)
+
+See [privacy result preview contract](contracts/privacy-result-preview.md). This separately gated preview currently withholds all real result data; existing result/export routes remain unchanged. Not exposed through MCP.
+
+### Staging workspace provider probe (draft)
+
+See [provider catalog and probe contract](contracts/provider-catalog-probe.md). Admin-only, synthetic-only, default disabled; no live data egress.
+
+### MCP protected job metadata (staging draft)
+
+See [local MCP contract](contracts/mcp-local-alpha.md). Operator allowlisted existing SQL jobs can expose status and withheld-only preview/receipt metadata through local stdio. No execution, raw results or exports are exposed.
+
+### MCP policy-only draft validation (staging draft)
+
+`POST /api/v2/mcp/validate-query` with `org_id`, `database_id`, `sql` requires current actor and read policy, mandatory quota and staging flags. Returns policy validation only; never a job or approval. See [MCP contract](contracts/mcp-local-alpha.md).

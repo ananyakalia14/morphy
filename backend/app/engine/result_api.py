@@ -3,6 +3,7 @@ import base64
 import binascii
 import hashlib
 import hmac
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +16,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlglot.errors import SqlglotError
 from starlette.concurrency import run_in_threadpool
 
-from . import api, job_auth, jobs_api, export_codec, quota
+from . import api, job_auth, jobs_api, export_codec, quota, privacy_results
 
 router = APIRouter(prefix="/api/v2", tags=["Private results"], route_class=api.EngineRoute)
 HEADERS = {"Cache-Control":"private, no-store", "Pragma":"no-cache",
@@ -74,7 +75,7 @@ async def manifest(conn, actor, org_id, identifier, *, export=False):
     return dict(row)
 
 
-async def initial_manifest(config,actor,org_id,identifier,*,export=False,operation="result_read"):
+async def initial_manifest(config,actor,org_id,identifier,*,export=False,operation="result_read",include_privacy_assessment=False):
     conn=await api.control(config)
     try:
         async with conn.transaction():
@@ -83,7 +84,9 @@ async def initial_manifest(config,actor,org_id,identifier,*,export=False,operati
         await conn.close()
     await quota.enforce(config, org_id, actor, "export" if export else operation)
     try:
-        prepared=await job_auth.verify_job(config,SimpleNamespace(**row))
+        job=SimpleNamespace(**row)
+        prepared=(await job_auth.verify_job(config,job,include_privacy_assessment=True)
+                  if include_privacy_assessment else await job_auth.verify_job(config,job))
     except (HTTPException, ValueError, PermissionError, TypeError, KeyError, InvalidTag, SqlglotError):
         # Revoked, changed or invalid jobs are not downloadable; no plan oracle.
         raise unavailable() from None
@@ -147,6 +150,81 @@ async def get_result(job_id:UUID,org_id:UUID,_=Depends(enabled),
     finally:
         await conn.close()
     return Response(payload,media_type="application/json",headers=HEADERS)
+
+
+def privacy_preview_enabled():
+    enabled()
+    if os.getenv("MORPHY_RESULT_PREVIEW_STAGING")!="1" or os.getenv("VERCEL"):
+        raise HTTPException(503,"External result privacy preview is disabled.")
+
+
+@router.get("/jobs/{job_id}/privacy-preview")
+async def privacy_preview(job_id:UUID,org_id:UUID,_=Depends(privacy_preview_enabled),
+                          actor=Depends(api.identity),config=Depends(api.settings)):
+    # Exactly the same authorization, integrity, quota and revocation checks
+    # as ordinary result reads. No external client can supply classifications.
+    row,prepared=await initial_manifest(config,actor,org_id,job_id,include_privacy_assessment=True)
+    payload=await checked_bytes(row)
+    try:
+        # Advisory metadata is not a release grant, even for NONE classifications.
+        safe=await run_in_threadpool(privacy_results.protect_assessed_result,payload,
+                                     prepared.privacy_assessment)
+    except (export_codec.ExportError,privacy_results.ResultPrivacyError):
+        raise HTTPException(502,"Invalid result envelope.") from None
+    conn=await api.control(config)
+    try:
+        async with conn.transaction():
+            await final_check(conn,config,actor,org_id,job_id,row,prepared)
+            receipt_id=await record_privacy_receipt(conn,row,actor,safe)
+            await audit(conn,org_id,actor,"job.result_privacy_preview",job_id)
+    finally:
+        await conn.close()
+    return Response(safe.body,media_type="application/json",headers={**HEADERS,
+        "X-Morphy-Privacy-Policy":safe.policy_version,
+        "X-Morphy-Privacy-SHA256":safe.sha256,"X-Morphy-Privacy-Receipt-ID":str(receipt_id)})
+
+
+async def record_privacy_receipt(conn,row,actor,safe):
+    # Deduplicate identical withheld previews per actor/artifact revision.
+    # Called only after the final locked current-policy check.
+    if (json.loads(safe.body)!={"status":"withheld","columns":[],"rows":[]} or
+        not hmac.compare_digest(hashlib.sha256(safe.body).hexdigest(),safe.sha256)):
+        raise HTTPException(503,"Privacy receipt unavailable.")
+    params=(row["id"],row["org_id"],actor,row["manifest_epoch"],safe.policy_version,safe.sha256)
+    receipt_id=await conn.fetchval("""INSERT INTO morphy_private.result_privacy_receipts
+        (job_id,org_id,actor_id,manifest_epoch,policy_version,response_sha256,disposition)
+        VALUES($1,$2,$3,$4,$5,$6,'withheld')
+        ON CONFLICT(job_id,actor_id,manifest_epoch,policy_version,response_sha256)
+        DO NOTHING RETURNING id""",*params)
+    if receipt_id is None:
+        receipt_id=await conn.fetchval("""SELECT id FROM morphy_private.result_privacy_receipts
+            WHERE job_id=$1 AND org_id=$2 AND actor_id=$3 AND manifest_epoch=$4
+              AND policy_version=$5 AND response_sha256=$6""",*params)
+    if receipt_id is None:
+        raise HTTPException(503,"Privacy receipt unavailable.")
+    return receipt_id
+
+
+@router.get("/jobs/{job_id}/privacy-receipts/{receipt_id}")
+async def get_privacy_receipt(job_id:UUID,receipt_id:UUID,org_id:UUID,
+                              response:Response,_=Depends(privacy_preview_enabled),
+                              actor=Depends(api.identity),config=Depends(api.settings)):
+    row,prepared=await initial_manifest(config,actor,org_id,job_id)
+    conn=await api.control(config)
+    try:
+        async with conn.transaction():
+            fresh=await final_check(conn,config,actor,org_id,job_id,row,prepared)
+            record=await conn.fetchrow("""SELECT id,job_id,org_id,policy_version,response_sha256,
+                    disposition,prepared_at FROM morphy_private.result_privacy_receipts
+                WHERE id=$1 AND job_id=$2 AND org_id=$3 AND actor_id=$4 AND manifest_epoch=$5
+                """,receipt_id,job_id,org_id,actor,fresh["manifest_epoch"])
+            if not record:
+                raise unavailable()
+            await audit(conn,org_id,actor,"job.privacy_receipt_read",job_id)
+    finally:
+        await conn.close()
+    response.headers.update(HEADERS)
+    return {**dict(record),"event":"preview_prepared"}
 
 
 class ExportRequest(BaseModel):

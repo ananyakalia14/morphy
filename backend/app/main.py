@@ -26,6 +26,33 @@ from .engine.jobs_api import router as jobs_router
 app.include_router(jobs_router)
 from .engine.result_api import router as results_router
 app.include_router(results_router)
+from .engine.federation.api import router as federation_router
+app.include_router(federation_router)
+from .engine.provider_settings import router as provider_settings_router
+app.include_router(provider_settings_router)
+from .engine.provider_evaluation_api import router as provider_evaluation_router
+app.include_router(provider_evaluation_router)
+from .engine.mcp_validation import router as mcp_validation_router
+app.include_router(mcp_validation_router)
+from .engine.mcp_discovery import router as mcp_discovery_router
+app.include_router(mcp_discovery_router)
+from .engine.release_review_api import router as release_review_router
+app.include_router(release_review_router)
+from .engine.release_attestation_api import router as release_attestation_router
+app.include_router(release_attestation_router)
+from .engine.release_gate_api import router as release_gate_router
+app.include_router(release_gate_router)
+from .engine.ops_health import RedactedAccessLogMiddleware, router as ops_health_router
+app.add_middleware(RedactedAccessLogMiddleware)
+app.include_router(ops_health_router)
+from .engine.privacy_receipt_api import router as privacy_receipt_router
+app.include_router(privacy_receipt_router)
+from .engine.adapters.clickhouse_api import router as clickhouse_api_router
+app.include_router(clickhouse_api_router)
+from .engine.adapters.mongodb_api import router as mongodb_api_router
+app.include_router(mongodb_api_router)
+from .mcp_http import router as mcp_http_router
+app.include_router(mcp_http_router)
 log = logging.getLogger("morphy")
 SCHEMA = {
     "orders": {"id": "INT", "customer_id": "INT", "product": "TEXT",

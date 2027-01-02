@@ -1,0 +1,149 @@
+# Local development Docker Compose environment for MORPHY (synthetic data only).
+# No baked secrets, loopback-only port bindings, optional Ollama profile.
+# Usage:
+#   copy backend/.env.example to .local/dev.env and fill disposable test values
+#   docker compose -f docker-compose.dev.yml --env-file .local/dev.env up --build
+name: morphy-dev
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: morphy_dev
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: "${MORPHY_DEV_PG_PASSWORD:?Set disposable MORPHY_DEV_PG_PASSWORD}"
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - morphy-dev-pg:/var/lib/postgresql/data
+      - ./migrations:/migrations:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d morphy_dev"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis/redis-stack-server:7.4.0-v8
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:56379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.worker
+    image: morphy-engine:dev
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    environment:
+      MORPHY_SUPABASE_URL: "${MORPHY_SUPABASE_URL:-http://127.0.0.1:55421}"
+      MORPHY_SUPABASE_PUBLIC_KEY: "${MORPHY_SUPABASE_PUBLIC_KEY:-dev-placeholder}"
+      MORPHY_CONTROL_DSN: "postgresql://postgres:${MORPHY_DEV_PG_PASSWORD}@postgres:5432/morphy_dev"
+      MORPHY_ENCRYPTION_KEY: "${MORPHY_ENCRYPTION_KEY:?Set 32-byte base64 MORPHY_ENCRYPTION_KEY}"
+      MORPHY_RESULT_KEY: "${MORPHY_RESULT_KEY:?Set 32-byte base64 MORPHY_RESULT_KEY}"
+      MORPHY_RESULT_ROOT: /var/lib/morphy/results
+      MORPHY_TARGET_HOSTS: "${MORPHY_TARGET_HOSTS:-postgres:5432}"
+      MORPHY_REDIS_URL: redis://redis:6379/0
+      MORPHY_INFERENCE_ENABLED: "${MORPHY_INFERENCE_ENABLED:-0}"
+      MORPHY_JOBS_ENABLED: "${MORPHY_JOBS_ENABLED:-0}"
+      MORPHY_RESULTS_ENABLED: "${MORPHY_RESULTS_ENABLED:-0}"
+      MORPHY_FEDERATION_STAGING: "${MORPHY_FEDERATION_STAGING:-0}"
+      MORPHY_ALLOW_PAID_INFERENCE: "0"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - morphy-dev-results:/var/lib/morphy/results
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/live', timeout=3)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    image: morphy-engine:dev
+    profiles: ["workers"]
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    environment:
+      MORPHY_SUPABASE_URL: "${MORPHY_SUPABASE_URL:-http://127.0.0.1:55421}"
+      MORPHY_SUPABASE_PUBLIC_KEY: "${MORPHY_SUPABASE_PUBLIC_KEY:-dev-placeholder}"
+      MORPHY_CONTROL_DSN: "postgresql://postgres:${MORPHY_DEV_PG_PASSWORD}@postgres:5432/morphy_dev"
+      MORPHY_ENCRYPTION_KEY: "${MORPHY_ENCRYPTION_KEY:?Set 32-byte base64 MORPHY_ENCRYPTION_KEY}"
+      MORPHY_RESULT_KEY: "${MORPHY_RESULT_KEY:?Set 32-byte base64 MORPHY_RESULT_KEY}"
+      MORPHY_RESULT_ROOT: /var/lib/morphy/results
+      MORPHY_TARGET_HOSTS: "${MORPHY_TARGET_HOSTS:-postgres:5432}"
+      MORPHY_JOBS_ENABLED: "1"
+      MORPHY_RESULTS_ENABLED: "1"
+    volumes:
+      - morphy-dev-results:/var/lib/morphy/results
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["python", "-m", "app.engine.jobs", "--poll-interval", "1.0", "--heartbeat-interval", "10.0"]
+
+  retention:
+    image: morphy-engine:dev
+    profiles: ["workers"]
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
+    environment:
+      MORPHY_SUPABASE_URL: "${MORPHY_SUPABASE_URL:-http://127.0.0.1:55421}"
+      MORPHY_SUPABASE_PUBLIC_KEY: "${MORPHY_SUPABASE_PUBLIC_KEY:-dev-placeholder}"
+      MORPHY_CONTROL_DSN: "postgresql://postgres:${MORPHY_DEV_PG_PASSWORD}@postgres:5432/morphy_dev"
+      MORPHY_ENCRYPTION_KEY: "${MORPHY_ENCRYPTION_KEY:?Set 32-byte base64 MORPHY_ENCRYPTION_KEY}"
+      MORPHY_RESULT_KEY: "${MORPHY_RESULT_KEY:?Set 32-byte base64 MORPHY_RESULT_KEY}"
+      MORPHY_RESULT_ROOT: /var/lib/morphy/results
+      MORPHY_TARGET_HOSTS: "${MORPHY_TARGET_HOSTS:-postgres:5432}"
+      MORPHY_JOBS_ENABLED: "1"
+      MORPHY_RESULTS_ENABLED: "1"
+      MORPHY_RETENTION_ENABLED: "1"
+    volumes:
+      - morphy-dev-results:/var/lib/morphy/results
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["python", "-m", "app.engine.retention"]
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["local-ai"]
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - morphy-dev-ollama:/root/.ollama
+
+volumes:
+  morphy-dev-pg:
+  morphy-dev-results:
+  morphy-dev-ollama:

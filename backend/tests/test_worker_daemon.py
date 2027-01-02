@@ -74,6 +74,12 @@ def test_worker_env_validation_fail_closed(tmp_path, monkeypatch):
             {**base_env, "MORPHY_RESULT_KEY": base64.urlsafe_b64encode(b"short").decode()}
         )
 
+    with pytest.raises(RuntimeError,match="MORPHY_FEDERATION_STAGING"):
+        worker_main.load_worker_runtime_env(base_env,kind="federation")
+    with pytest.raises(RuntimeError,match="Vercel"):
+        worker_main.load_worker_runtime_env({**base_env,"MORPHY_FEDERATION_STAGING":"1","VERCEL":"1"},kind="federation")
+    settings_fed,*_=worker_main.load_worker_runtime_env({**base_env,"MORPHY_FEDERATION_STAGING":"1"},kind="federation")
+    assert settings_fed.control_dsn.startswith("postgresql://")
     settings, root, key, kv = worker_main.load_worker_runtime_env(base_env)
     assert root == tmp_path
     assert len(key) == 32
@@ -116,6 +122,16 @@ def test_readiness_probe_healthy_and_missing_migrations(tmp_path, monkeypatch):
 
     bad = asyncio.run(worker_main.check_readiness(env=env, connector=missing_conn))
     assert bad["ok"] is False and len(bad["missing"]) == len(worker_main.REQUIRED_RELATIONS)
+
+    fed_env={**env,"MORPHY_FEDERATION_STAGING":"1"}
+    assert asyncio.run(worker_main.check_readiness(env=fed_env,connector=healthy_conn,kind="federation"))["ok"]
+    class MissingClaim(_FakeConn):
+        async def fetchval(self,sql,rel):
+            return "claim_federation_job" not in rel
+    async def missing_claim(dsn):
+        return MissingClaim(True)
+    bad=asyncio.run(worker_main.check_readiness(env=fed_env,connector=missing_claim,kind="federation"))
+    assert not bad["ok"] and bad["missing"]==["morphy_private.claim_federation_job(uuid)"]
 
 
 @pytest.mark.skipif(

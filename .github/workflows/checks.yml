@@ -19,6 +19,12 @@ jobs:
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
+      - run: node --test cloudflare/gateway.test.mjs
+        working-directory: frontend
+      - name: Build TypeScript SDK with repository-pinned compiler
+        run: ./frontend/node_modules/.bin/tsc --project sdk/typescript/tsconfig.json --noEmit false --outDir sdk/typescript/dist
+      - run: node --test test/sdk.test.mjs
+        working-directory: sdk/typescript
   backend:
     runs-on: ubuntu-latest
     services:
@@ -37,14 +43,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install -r backend/requirements-parquet.txt pytest
+      - run: python -m pip install -r backend/requirements-parquet.txt -r backend/requirements-mcp.txt pytest
       - run: python -m pytest tests -q
         working-directory: backend
       - run: python -m pip install -e ./cli
       - run: morphy --help
       - run: sq --help
       - run: python -m pytest cli/tests -q
-      - run: python -m compileall -q cli/morphy_cli backend/app
+      - run: python -m pytest sdk/python/tests -q
+      - run: python -m compileall -q cli/morphy_cli backend/app sdk/python/morphy_sdk
       - name: Validate worker Docker image and Compose config
         env:
           MORPHY_RESULT_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
@@ -97,6 +104,19 @@ jobs:
         ports:
           - "127.0.0.1:55337:3306"
         options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 5s --health-timeout 3s --health-retries 20
+      clickhouse:
+        image: clickhouse/clickhouse-server:24.8-alpine
+        ports:
+          - "127.0.0.1:58123:8123"
+        options: --health-cmd "wget --spider -q http://127.0.0.1:8123/ping" --health-interval 5s --health-timeout 3s --health-retries 20
+      mongodb:
+        image: mongo:8.0
+        env:
+          MONGO_INITDB_ROOT_USERNAME: fixture-root
+          MONGO_INITDB_ROOT_PASSWORD: fixture-root-pw
+        ports:
+          - "127.0.0.1:57017:27017"
+        options: --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1}).ok' | grep -q 1" --health-interval 5s --health-timeout 3s --health-retries 20
     env:
       PGHOST: 127.0.0.1
       PGPORT: "55422"
@@ -113,6 +133,9 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f tests/dashboards.sql
           psql -X -v ON_ERROR_STOP=1 -f tests/query-jobs.sql
           psql -X -v ON_ERROR_STOP=1 -f tests/artifact-reservations.sql
+          psql -X -v ON_ERROR_STOP=1 -f tests/typed-job-sources.sql
+          psql -X -v ON_ERROR_STOP=1 -f tests/federation-approvals.sql
+          psql -X -v ON_ERROR_STOP=1 -f tests/federation-quotas.sql
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -125,7 +148,7 @@ jobs:
           MORPHY_EMBEDDINGS: "off"
           MORPHY_TEST_REDIS_URL: redis://127.0.0.1:56380/0
           MORPHY_TEST_CLI_E2E: "1"
-        run: python -m pytest tests/test_live_engine.py tests/test_account_lifecycle.py tests/test_audit_worker.py tests/test_jobs_api.py tests/test_result_api.py tests/test_retention.py tests/test_jobs_worker.py tests/test_worker_reauth_integration.py tests/test_phase4_5_full_e2e.py tests/test_worker_daemon.py tests/test_duckdb_adapter.py -q
+        run: python -m pytest tests/test_live_engine.py tests/test_account_lifecycle.py tests/test_audit_worker.py tests/test_jobs_api.py tests/test_result_api.py tests/test_retention.py tests/test_jobs_worker.py tests/test_worker_reauth_integration.py tests/test_phase4_5_full_e2e.py tests/test_worker_daemon.py tests/test_duckdb_adapter.py tests/test_federation_bridge.py tests/test_federation_approvals_live.py tests/test_legacy_kind_isolation.py tests/test_federation_authorization_live.py tests/test_provider_settings.py -q
         working-directory: backend
       - name: Verify atomic authenticated API quotas
         env:
@@ -146,6 +169,25 @@ jobs:
         run: |
           MORPHY_TEST_MYSQL_URI='mysql://morphy_reader:fixture-read-only@127.0.0.1:55336/morphy_fixture?sslmode=disable' MORPHY_ADAPTER_MYSQL_URI='mysql://morphy_reader:fixture-read-only@127.0.0.1:55336/morphy_fixture?sslmode=disable' python -m pytest tests/test_mysql.py tests/test_adapters_live.py -q
           MORPHY_TEST_MYSQL_URI='mariadb://morphy_reader:fixture-read-only@127.0.0.1:55337/morphy_fixture?sslmode=disable' MORPHY_ADAPTER_MARIADB_URI='mariadb://morphy_reader:fixture-read-only@127.0.0.1:55337/morphy_fixture?sslmode=disable' python -m pytest tests/test_mysql.py tests/test_adapters_live.py -q
+        working-directory: backend
+      - name: Set up ClickHouse fixture and verify live ClickHouse adapter
+        env:
+          MORPHY_ADAPTER_CLICKHOUSE_URI: clickhouse://morphy_reader:fixture-read-only@127.0.0.1:58123/morphy_fixture?sslmode=disable
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        run: |
+          docker exec -i ${{ job.services.clickhouse.id }} clickhouse-client --multiquery < ../tests/clickhouse-fixture.sql
+          python -m pytest tests/test_clickhouse_adapter.py -v
+        working-directory: backend
+      - name: Set up MongoDB 8.0 fixture and verify live adversarial acceptance suite
+        env:
+          MORPHY_ADAPTER_MONGODB_URI: mongodb://morphy_reader:fixture-read-only@127.0.0.1:57017/morphy_fixture?directConnection=true&authSource=morphy_fixture
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        run: |
+          python -m pip install -r requirements-mongodb.txt
+          docker exec -i ${{ job.services.mongodb.id }} mongosh --quiet "mongodb://fixture-root:fixture-root-pw@127.0.0.1:27017/admin" < ../tests/mongodb-fixture.js
+          python -c "import pymongo; print('pymongo:', pymongo.__version__)"
+          docker exec ${{ job.services.mongodb.id }} mongod --version | head -n 1
+          python -m pytest tests/test_mongo_policy.py tests/test_mongo_adapter.py -v
         working-directory: backend
 
   cli-cross-platform:

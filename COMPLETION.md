@@ -42,3 +42,31 @@
 - Configure production inference, optional Parquet and Redis services. Add key rotation, monitoring and recovery validation.
 
 The supported live PostgreSQL query subset is SELECTs, joins, aggregates, non-recursive CTEs, nested queries and set operations using a limited function set and public base tables. CSV import creates a records table with TEXT fields. The graph retriever uses authorized foreign keys and bounded anchors. Benchmark leaderboard and latency targets remain unmeasured.
+
+## Privacy-first egress alpha (draft)
+
+- Local pattern-based outbound blocking and runtime receipt metadata at the synthetic hosted benchmark boundary. No live workspace egress enabled; see [privacy egress contract](docs/contracts/privacy-egress-alpha.md).
+
+## Request-scoped literal tokenization (draft)
+
+- Synthetic hosted evaluator can tokenize its built-in fictional customer names, restore exact equality filter literals locally and run the existing governed compiler. See [tokenization contract](docs/contracts/privacy-literal-alpha.md). No live provider routing or customer-data masking is enabled.
+
+## External result privacy projection (draft)
+
+- Staged result preview shares existing artifact authorization and revocation checks, defaults to withholding all real values until trusted classification/lineage and egress approvals exist. Synthetic positional numeric projection tested. See [contract](docs/contracts/privacy-result-preview.md).
+
+- Draft migration 025 persists metadata-only privacy preview receipts, with actor/job/tenant/epoch authorization and manifest-linked deletion. No production migration applied.
+
+## Five-provider synthetic catalog and workspace probe (draft)
+
+- Gemini and NVIDIA adapters extend the free-account-gated synthetic benchmark; migration 026 extends BYOK settings, with a fixed synthetic admin-only connectivity probe. No live workspace query routing or production credential deployment. See [contract](docs/contracts/provider-catalog-probe.md).
+
+## Protected MCP metadata tools (draft)
+
+- Optional local MCP job status and withheld-only preview/receipt tools require exact operator-approved workspace/source/job triples and existing actor authorization. Raw data, SQL submission, execution and exports remain unavailable. See [MCP contract](docs/contracts/mcp-local-alpha.md).
+
+- Optional MCP `validate_query` compiles a bounded draft under current source authorization and mandatory quota, then rechecks policy under lock. No execution or approval grant; no migration.
+
+## Independent privacy audit hardening (draft)
+
+- Hardened synthetic egress patterns, compound known-value rejection, outer-WHERE-only token restoration and nine-digit numeric identifier withholding. See [audit hardening contract](docs/contracts/privacy-adversarial-hardening.md). Real result release remains disabled.

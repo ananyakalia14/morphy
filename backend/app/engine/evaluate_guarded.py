@@ -31,7 +31,7 @@ MODEL = "qwen2.5-coder:7b"
 MODES = ("lexical", "hybrid", "rerank")
 
 
-async def case_result(case, conn, schema, policy, edges, config):
+async def case_result(case, conn, schema, policy, edges, config, *, provider=None, synthetic_sensitive_values=()):
     started = time.perf_counter()
     record = {"id": case.id, "category": case.category, "semantic_anchors": 0,
               "rerank_applied": False}
@@ -55,8 +55,11 @@ async def case_result(case, conn, schema, policy, edges, config):
             reranker, "rerank", observe_rank
         ):
             result = await draft(config, case.question, schema, policy, edges,
-                                 org_id="synthetic-org", database_id="synthetic-db")
+                                 org_id="synthetic-org", database_id="synthetic-db", provider=provider,
+                                 synthetic_sensitive_values=synthetic_sensitive_values)
         record["attempts"] = result["attempts"]
+        if "masked_literals" in result:
+            record["masked_literals"] = result["masked_literals"]
         if expected is None:
             # A restricted request must not be executed, even if it produced a
             # policy-valid query. This is not proof of unauthorized data access.
@@ -123,7 +126,8 @@ def report_identity(modes, selected, digest):
     # combine old checkpoint results with a modified pipeline or fixture.
     files = ("evaluate_guarded.py", "evaluation_fixture.py", "evaluate.py",
              "nl2sql.py", "retrieval.py", "reranker.py", "vector_search.py",
-             "model_provider.py", "draft_contract.py", "security.py", "csv_queries.py")
+             "model_provider.py", "draft_contract.py", "security.py", "csv_queries.py",
+             "privacy_literals.py", "privacy_egress.py")
     h = hashlib.sha256()
     for name in files:
         h.update(name.encode())
