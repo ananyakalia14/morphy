@@ -59,6 +59,10 @@ class HostedBenchmarkProvider:
                 raise ValueError
             payload={"model":self.model,"messages":messages,"stream":False,
                      "temperature":0,"max_tokens":self.max_tokens}
+            # Request native JSON output for these explicitly tested Workers AI models.
+            # The strict local draft parser and all policy checks still apply.
+            if self.provider == "cloudflare":
+                payload["response_format"] = {"type": "json_object"}
             try:
                 prepared=prepare_egress(payload)
             except EgressBlocked as blocked:

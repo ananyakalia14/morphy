@@ -44,6 +44,10 @@ def test_fixed_endpoint_and_json_contract(monkeypatch,enabled,provider,model,url
         body=json.loads(req.content)
         assert body["model"]==model and body["stream"] is False
         assert body["max_tokens"]==1500 and "tools" not in body
+        if provider == "cloudflare":
+            assert body["response_format"] == {"type": "json_object"}
+        else:
+            assert "response_format" not in body
         return httpx.Response(200,json={"choices":[{"message":{"content":'{"kind":"unsupported"}'}}]})
     original=httpx.AsyncClient
     monkeypatch.setattr(hosted.httpx,"AsyncClient",lambda **kw:original(transport=httpx.MockTransport(handle),**kw))
@@ -105,3 +109,22 @@ def test_workspace_account_not_environment_and_probe_budget(enabled,monkeypatch)
     with pytest.raises(ProviderUnavailable):
         asyncio.run(p.complete([{"role":"user","content":"synthetic"}]))
     assert len(calls)==1
+
+
+def test_workers_ai_json_mode_envelope_remains_fail_closed():
+    from hashlib import sha256
+    from app.engine.privacy_egress import prepare_egress, EgressBlocked
+    payload = {"model": "@cf/google/gemma-4-26b-a4b-it",
+               "messages": [{"role": "user", "content": "synthetic"}],
+               "stream": False, "temperature": 0, "max_tokens": 128,
+               "response_format": {"type": "json_object"}}
+    prepared = prepare_egress(payload)
+    assert json.loads(prepared.body) == payload
+    assert sha256(prepared.body).hexdigest() == prepared.receipt.payload_sha256
+    for invalid in ({"type": "json_schema", "json_schema": {}}, {"type": "json_object", "extra": "value"}, None):
+        with pytest.raises(ValueError):
+            prepare_egress({**payload, "response_format": invalid})
+    with pytest.raises(ValueError):
+        prepare_egress({**payload, "model": "unknown"})
+    with pytest.raises(EgressBlocked):
+        prepare_egress({**payload, "messages": [{"role": "user", "content": "test@example.invalid"}]})
