@@ -1,0 +1,42 @@
+name: MORPHY free Render public preview smoke
+on:
+  push:
+    branches: [ops/render-free-preview]
+    paths:
+      - .github/workflows/render-preview-smoke.yml
+permissions: {}
+jobs:
+  smoke:
+    if: github.ref == 'refs/heads/ops/render-free-preview'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Verify live synthetic API and denied routes (no secret or real data)
+        run: |
+          python - <<'PY'
+          import json
+          import urllib.request
+          import urllib.error
+          base = "https://morphy-engine-preview.onrender.com"
+          def call(path, data=None):
+              body = json.dumps(data).encode() if data is not None else None
+              req = urllib.request.Request(base + path, data=body, headers={"Content-Type":"application/json"})
+              try:
+                  with urllib.request.urlopen(req, timeout=75) as res:
+                      return res.status, json.load(res)
+              except urllib.error.HTTPError as e:
+                  return e.code, json.load(e)
+          status, health = call("/api/health/live")
+          assert status == 200 and health["service"] == "synthetic-preview" and health["live_engine"] is False
+          status, gen = call("/api/sample/generate", {"question":"Revenue by product"})
+          assert status == 200 and gen["provider"] == "curated example"
+          status, rows = call("/api/sample/query", {"sql":gen["sql"]})
+          assert status == 200 and rows["row_count"] > 0 and rows["row_cap"] == 100
+          status, _ = call("/api/sample/query", {"sql":"DROP TABLE customers"})
+          assert status == 422
+          status, _ = call("/api/sample/query", {"sql":"SELECT email FROM customers"})
+          assert status == 422
+          status, _ = call("/api/v2/jobs")
+          assert status == 404
+          print("Six live checks passed: preview health, curated generation, query execution, write blocked, restricted column blocked, private jobs absent.")
+          PY
