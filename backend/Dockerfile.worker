@@ -12,8 +12,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY requirements.txt requirements-parquet.txt requirements-duckdb.txt ./
-RUN pip install --no-cache-dir -r requirements-parquet.txt -r requirements-duckdb.txt
+COPY requirements.txt requirements-parquet.txt requirements-duckdb.txt requirements-mcp.txt requirements-mongodb.txt ./
+RUN pip install --no-cache-dir -r requirements-parquet.txt -r requirements-duckdb.txt -r requirements-mcp.txt -r requirements-mongodb.txt
 
 COPY app ./app
 

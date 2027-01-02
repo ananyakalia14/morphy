@@ -55,16 +55,20 @@
 | `MORPHY_FEDERATION_STAGING` | `0` | Staging PG–SQLite federation lifecycle |
 | `MORPHY_CLICKHOUSE_STAGING` | `0` | Staging ClickHouse governed SQL route |
 | `MORPHY_MONGODB_STAGING` | `0` | Staging MongoDB typed `mongo_read_v1` route |
+| `MORPHY_MONGODB_REMOTE_TLS` | `0` | Opt-in remote TLS/SRV MongoDB connectivity (allowlisted hosts only; rejects TLS downgrade/wildcards) |
 | `MORPHY_PROVIDER_CONFIG_STAGING` | `0` | Encrypted BYOK provider config API |
 | `MORPHY_PROVIDER_EVALUATION_STAGING` | `0` | Synthetic BYOK model evaluation API |
 | `MORPHY_PROVIDER_PROBE_STAGING` | `0` | Admin-only synthetic provider probe |
 | `MORPHY_RESULT_PREVIEW_STAGING` | `0` | Withheld-only privacy preview & receipts |
 | `MORPHY_PRIVACY_RECEIPTS_STAGING` | `0` | Sanitized privacy receipt & dispatch dry-run API |
+| `MORPHY_PRIVACY_RECEIPTS_DURABLE` | `0` | Multi-replica PostgreSQL receipt store & SHA-256 nonce/grant ledger (migration `034`) |
 | `MORPHY_RELEASE_REVIEW_STAGING` | `0` | Human disclosure review proposals |
 | `MORPHY_RELEASE_ATTESTATION_STAGING` | `0` | Signed independent reviewer attestation (`MORPHY_RELEASE_REVIEWER_KEYS`) |
 | `MORPHY_RELEASE_DRY_RUN_STAGING` | `0` | Release gate dry-run with conservative exposure latch |
 | `MORPHY_MCP_LOCAL_ENABLED` | `0` | Local stdio MCP server (`MORPHY_MCP_SOURCE_IDS`, `MORPHY_MCP_USER_TOKEN`) |
 | `MORPHY_MCP_REMOTE_ENABLED` | `0` | Authenticated remote Streamable HTTP MCP gateway |
+| `MORPHY_MCP_APPROVALS_STAGING` | `0` | Backend human-approval contracts for MCP execution, withheld result retrieval, and exports (migration `033`) |
+| `MORPHY_MCP_REMOTE_EXPORT_AUTH_ENABLED` | `0` | Permits distinct admin to mark an MCP export authorization `remote_authorized=true` (bytes remain withheld) |
 | `MORPHY_MCP_DISCOVERY_ENABLED` | `0` | Scoped `list_workspaces`, `list_data_sources`, `search_schema` |
 | `MORPHY_MCP_VALIDATION_ENABLED` | `0` | Policy-only `validate_query` |
 | `MORPHY_MCP_RESULT_TOOLS_ENABLED` | `0` | `get_job_status`, `get_privacy_preview`, `get_privacy_receipt`, `get_data_lineage` |

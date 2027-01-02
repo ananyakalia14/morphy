@@ -80,6 +80,12 @@ def test_worker_env_validation_fail_closed(tmp_path, monkeypatch):
         worker_main.load_worker_runtime_env({**base_env,"MORPHY_FEDERATION_STAGING":"1","VERCEL":"1"},kind="federation")
     settings_fed,*_=worker_main.load_worker_runtime_env({**base_env,"MORPHY_FEDERATION_STAGING":"1"},kind="federation")
     assert settings_fed.control_dsn.startswith("postgresql://")
+    with pytest.raises(RuntimeError,match="MORPHY_MONGODB_STAGING"):
+        worker_main.load_worker_runtime_env(base_env,kind="mongodb")
+    with pytest.raises(RuntimeError,match="Vercel"):
+        worker_main.load_worker_runtime_env({**base_env,"MORPHY_MONGODB_STAGING":"1","VERCEL":"1"},kind="mongodb")
+    settings_mongo,*_=worker_main.load_worker_runtime_env({**base_env,"MORPHY_MONGODB_STAGING":"1"},kind="mongodb")
+    assert settings_mongo.control_dsn.startswith("postgresql://")
     settings, root, key, kv = worker_main.load_worker_runtime_env(base_env)
     assert root == tmp_path
     assert len(key) == 32

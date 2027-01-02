@@ -47,10 +47,12 @@ def load_worker_runtime_env(env: dict[str, str] | None = None, *, kind: str = "s
     source = os.environ if env is None else env
     if source.get("VERCEL"):
         raise RuntimeError("Background job worker cannot run inside serverless Vercel.")
-    if kind not in {"sql", "federation"}:
+    if kind not in {"sql", "federation", "mongodb"}:
         raise ValueError("Unsupported worker kind.")
     if kind == "federation" and source.get("MORPHY_FEDERATION_STAGING") != "1":
         raise RuntimeError("Federation worker requires MORPHY_FEDERATION_STAGING=1 in disposable staging.")
+    if kind == "mongodb" and source.get("MORPHY_MONGODB_STAGING") != "1":
+        raise RuntimeError("MongoDB worker requires MORPHY_MONGODB_STAGING=1 in disposable staging.")
     if source.get("MORPHY_JOBS_ENABLED") != "1":
         raise RuntimeError("Job worker is disabled (set MORPHY_JOBS_ENABLED=1).")
     if source.get("MORPHY_RESULTS_ENABLED") != "1":
@@ -132,6 +134,11 @@ async def check_readiness(
                               "morphy_private.check_federation_enqueue_complete()"):
                 if not await conn.fetchval("SELECT to_regprocedure($1) IS NOT NULL", signature):
                     missing.append(signature)
+        if kind == "mongodb":
+            if not await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", "morphy_private.mongo_schema_snapshots"):
+                missing.append("morphy_private.mongo_schema_snapshots")
+            if not await conn.fetchval("SELECT to_regprocedure($1) IS NOT NULL", "morphy_private.claim_mongo_job(uuid)"):
+                missing.append("morphy_private.claim_mongo_job(uuid)")
         if missing:
             return {"ok": False, "reason": "Missing required migrations.", "missing": missing}
         return {"ok": True, "storage_writable": True, "database_ready": True}
@@ -160,6 +167,19 @@ async def run_worker(
         from ..federation.worker import FederationJobWorker
         worker = FederationJobWorker(settings,store,poll_interval_s=poll_interval_s,
                                      heartbeat_interval_s=heartbeat_interval_s)
+    elif kind == "mongodb":
+        from ..adapters.mongodb_job import MongoJobReauthorizer, MongoJobWorker, load_mongo_schema_snapshot
+        reauth = MongoJobReauthorizer(
+            settings,
+            snapshot_loader=lambda source: load_mongo_schema_snapshot(settings, source),
+        )
+        worker = MongoJobWorker(
+            settings.control_dsn,
+            store,
+            mongo_reauthorizer=reauth,
+            poll_interval_s=poll_interval_s,
+            heartbeat_interval_s=heartbeat_interval_s,
+        )
     else:
         reauthorizer = WorkerReauthorizer(settings)
         worker = JobWorker(
@@ -205,8 +225,8 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--healthcheck", action="store_true", help="Verify readiness and exit.")
     mode.add_argument("--once", action="store_true", help="Reclaim expired leases, process one job, and exit.")
-    parser.add_argument("--kind", choices=("sql", "federation"), default="sql",
-                        help="Federation is available only with explicit disposable staging opt-in.")
+    parser.add_argument("--kind", choices=("sql", "federation", "mongodb"), default="sql",
+                        help="Federation and mongodb require explicit disposable staging opt-in.")
     parser.add_argument("--poll-interval", type=float, default=DEFAULT_POLL_INTERVAL_S)
     parser.add_argument("--heartbeat-interval", type=float, default=DEFAULT_HEARTBEAT_INTERVAL_S)
     parser.add_argument("--log-level", default=os.getenv("MORPHY_LOG_LEVEL", "INFO"))

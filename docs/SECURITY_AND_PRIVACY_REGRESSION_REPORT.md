@@ -1,8 +1,7 @@
 # Security and Privacy Regression Report
 
-- **Date:** 2027-01-02
-- **Branch:** `engine/release-candidate-integration`
-- **Privacy & Release Test Suite:** **187 passed, 0 skipped, 0 failed** (2.77s) across `tests/test_privacy_*.py`, `tests/test_adversarial_privacy_*.py`, and `tests/test_release_*.py`.
+- **Date:** 2027-01-02 (`engine/rc-final-gates` off `ecf6c62`)
+- **Privacy & Release Test Suite:** Passed within the full local backend run (`715 passed, 28 skipped, 0 regressions` excl. `mcp>=2` tests), now including `test_privacy_store_pg.py` (20-way concurrent multi-replica nonce/grant replay, SHA-256 nonce hashing, revocation, immutability, cross-tenant `None`) and `test_release_attestation_api.py` (full `/challenge` → Ed25519 sign → `/attest` → `/attestations/verify`, replay `409`, signature tamper detection, key rotation invalidation, revoked review invalidation, duplicate-key rejection, non-TTY signing CLI refusal).
 
 ## 1. Historical Audit Remediations Verified (PR #101 & PR #110)
 
@@ -30,6 +29,11 @@
    - Verified under **20-way concurrent `asyncio.gather` race**: exactly 1 winner, 19 rejected.
 3. **Staging Receipt & Dispatch Preview API (`privacy_receipt_api.py`)**:
    - Router `/api/v2/privacy` default-off (`MORPHY_PRIVACY_RECEIPTS_STAGING=1`), blocks Vercel, returns `404` for cross-tenant/cross-actor lookups (zero existence oracle).
+4. **Durable PostgreSQL Receipt & Nonce/Replay Ledger (`migrations/034_durable_privacy_receipts_and_nonces.sql`, `privacy_store_pg.py`)**:
+   - Immutable append-only `privacy_receipts`, `privacy_dispatch_nonces` (SHA-256 digest only — raw nonce never stored), `privacy_consumed_grants`, `privacy_revoked_grants`, and `privacy_revoked_policies` (RLS enabled, revoked from `public/anon/authenticated/service_role`, immutability triggers).
+   - Opt-in via `MORPHY_PRIVACY_RECEIPTS_DURABLE=1` (never silently falls back to in-memory store).
+5. **Independent Stored-Evidence Attestation Verification (`release_attestation.py`, `release_attestation_api.py`)**:
+   - Added `verify_stored_evidence(...)` and read-only admin endpoint `GET /api/v2/jobs/{job_id}/release-review/attestations/verify` re-verifying challenge bytes, Ed25519 signature, stored public key vs current `MORPHY_RELEASE_REVIEWER_KEYS`, proposer!=reviewer, review status/revision, and manifest binding. Never returns raw challenge, signature, SQL, or keys, and never enables release.
 
 ## 3. Adversarial Test Coverage Verified
 
@@ -46,6 +50,6 @@
 ## 4. Honest Limitations & Production Privacy Gates Still Open
 
 - Heuristic regex + confusable detection is **defense-in-depth**, **not** formal differential privacy or proof of complete PII detection.
-- Independent reviewer key provisioning (`MORPHY_RELEASE_REVIEWER_KEYS`) and durable DB-backed `ReceiptStore` / nonce ledger are required before enabling external dispatch on multi-replica staging/production.
+- Independent reviewer key provisioning (`MORPHY_RELEASE_REVIEWER_KEYS`) and fresh CI PG 17 execution of `migrations/034` (`tests/privacy-receipts-durable.sql`) are required before enabling `MORPHY_PRIVACY_RECEIPTS_DURABLE=1` or `MORPHY_RELEASE_ATTESTATION_STAGING=1` on staging/production.
 - The conservative cross-query exposure latch intentionally withholds after the first evaluated outcome per workspace until a stronger formally tested privacy budget replaces it.
 - Real customer-data external egress remains **disabled**.

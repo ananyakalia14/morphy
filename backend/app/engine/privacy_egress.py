@@ -84,9 +84,16 @@ def prepare_egress(payload, *, sensitive_values=()):
     envelope, not a generic JSON sanitizer. No body is created on a block.
     """
     receipt_id = str(uuid4())
-    if type(payload) is not dict or set(payload) != {
-        "model", "messages", "stream", "temperature", "max_tokens"
-    }:
+    base_fields = {"model", "messages", "stream", "temperature", "max_tokens"}
+    if type(payload) is not dict:
+        raise ValueError("Invalid inference envelope.")
+    # Fixed, reviewed Workers AI JSON mode only: never accept arbitrary schemas
+    # or untethered response fields that might escape the egress inspection.
+    if set(payload) == base_fields | {"response_format"}:
+        if (payload.get("model") not in ("@cf/google/gemma-4-26b-a4b-it", "@cf/zai-org/glm-4.7-flash")
+            or payload.get("response_format") != {"type": "json_object"}):
+            raise ValueError("Invalid inference envelope.")
+    elif set(payload) != base_fields:
         raise ValueError("Invalid inference envelope.")
     messages = payload["messages"]
     if (type(messages) is not list or not 1 <= len(messages) <= 4

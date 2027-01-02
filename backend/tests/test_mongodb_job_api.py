@@ -247,7 +247,7 @@ def test_mongo_job_worker_executes_typed_and_rejects_legacy_sql(monkeypatch):
             return _FakeTx()
 
         async def fetchrow(self, sql, *args):
-            if "claim_query_job" in sql:
+            if "claim_mongo_job" in sql:
                 row = state["next_row"]
                 state["next_row"] = None
                 return row
@@ -378,7 +378,7 @@ def test_mongodb_api_default_off_vercel_and_validation(monkeypatch):
     app.dependency_overrides[api.identity] = lambda: actor_id
     app.dependency_overrides[api.settings] = lambda: cfg
 
-    async def _mock_snap(_source):
+    async def _mock_snap(_source, _config=None):
         return _snapshot()
 
     monkeypatch.setattr(mongodb_api, "load_schema_snapshot", _mock_snap)
@@ -546,3 +546,67 @@ def test_registry_mongodb_staging_gate(monkeypatch):
         )
     }
     assert caps["mongodb"].unavailable_reason is None
+
+
+def test_remote_mongo_tls_srv_parser_and_snapshot_integrity(monkeypatch):
+    from app.engine.adapters.mongodb import _parse_mongo_uri, _RemoteMongoTarget
+    from app.engine.adapters.mongodb_job import parse_snapshot_row, snapshot_to_collections_json
+
+    srv_uri = "mongodb+srv://reader:supersecret@morphy-test.example.mongodb.net/morphy_fixture?retryWrites=true&w=majority&authSource=admin"
+    allowed = frozenset({"morphy-test.example.mongodb.net"})
+
+    # Default-off: mongodb+srv:// strictly rejected when flag unset or on Vercel.
+    monkeypatch.delenv("MORPHY_MONGODB_REMOTE_TLS", raising=False)
+    with pytest.raises(AdapterConfigError):
+        _parse_mongo_uri(srv_uri, allowed)
+
+    monkeypatch.setenv("MORPHY_MONGODB_REMOTE_TLS", "1")
+    monkeypatch.setenv("VERCEL", "1")
+    with pytest.raises(AdapterConfigError):
+        _parse_mongo_uri(srv_uri, allowed)
+
+    monkeypatch.delenv("VERCEL", raising=False)
+    target = _parse_mongo_uri(srv_uri, allowed)
+    assert isinstance(target, _RemoteMongoTarget)
+    assert target.scheme == "mongodb+srv"
+    assert target.host == "morphy-test.example.mongodb.net"
+    assert target.database == "morphy_fixture"
+    assert "supersecret" not in repr(target)
+
+    # Reject unsafe remote options, wildcards, TLS downgrade, unlisted hosts, and explicit SRV port.
+    for bad in (
+        "mongodb+srv://reader:supersecret@morphy-test.example.mongodb.net/morphy_fixture?tls=false",
+        "mongodb+srv://reader:supersecret@morphy-test.example.mongodb.net/morphy_fixture?ssl=false",
+        "mongodb+srv://reader:supersecret@morphy-test.example.mongodb.net/morphy_fixture?tlsInsecure=true",
+        "mongodb+srv://reader:supersecret@morphy-test.example.mongodb.net/morphy_fixture?tlsAllowInvalidCertificates=true",
+        "mongodb+srv://reader:supersecret@morphy-test.example.mongodb.net/morphy_fixture?directConnection=true",
+        "mongodb+srv://reader:supersecret@morphy-test.example.mongodb.net:27017/morphy_fixture",
+        "mongodb+srv://reader:supersecret@other.example.mongodb.net/morphy_fixture",
+        "mongodb://reader:supersecret@morphy-test.example.mongodb.net:27017/morphy_fixture?tls=false",
+    ):
+        with pytest.raises(AdapterConfigError) as exc:
+            _parse_mongo_uri(bad, allowed)
+        assert "supersecret" not in str(exc.value)
+
+    # Non-SRV remote mongodb:// requires explicit tls=true and allowlisted host:port.
+    non_srv = _parse_mongo_uri(
+        "mongodb://reader:supersecret@db.example.com:27017/morphy_fixture?tls=true",
+        frozenset({"db.example.com:27017"}),
+    )
+    assert isinstance(non_srv, _RemoteMongoTarget) and non_srv.port == 27017
+
+    # Snapshot digest verification detects tampering.
+    snap = _snapshot()
+    row = {
+        "database_name": "morphy_fixture",
+        "collections": snapshot_to_collections_json(snap),
+        "snapshot_digest": snap.digest(),
+    }
+    parsed = parse_snapshot_row(row, expected_database="morphy_fixture")
+    assert parsed.digest() == snap.digest()
+
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as exc:
+        parse_snapshot_row({**row, "snapshot_digest": "0" * 64}, expected_database="morphy_fixture")
+    assert exc.value.status_code == 503
