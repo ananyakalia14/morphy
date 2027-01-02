@@ -1,0 +1,88 @@
+{
+  "runtime": {
+    "python": "3.12.6",
+    "platform": "Windows-11-10.0.26300-SP0"
+  },
+  "classification_accuracy": {
+    "metadata_only": {
+      "total_fields": 60,
+      "tp": 31,
+      "fp": 0,
+      "fn": 2,
+      "tn": 27,
+      "precision": 1.0,
+      "recall": 0.9394,
+      "f1": 0.9688,
+      "exact_category_accuracy": 0.9667,
+      "false_positive_fields": [],
+      "false_negative_fields": [
+        "adversarial/tricky_fields.x_field_1",
+        "adversarial/tricky_fields.x_field_2"
+      ],
+      "elapsed_ms": 5.182
+    },
+    "metadata_plus_sample": {
+      "total_fields": 60,
+      "tp": 33,
+      "fp": 0,
+      "fn": 0,
+      "tn": 27,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "exact_category_accuracy": 1.0,
+      "false_positive_fields": [],
+      "false_negative_fields": [],
+      "elapsed_ms": 7.459
+    }
+  },
+  "large_schema": {
+    "tables": 200,
+    "total_columns": 2000,
+    "sensitive_columns": 1000,
+    "elapsed_ms": 144.43,
+    "columns_per_second": 13847.5
+  },
+  "sqlite_csv_connector": {
+    "rows_in_fixture": 500,
+    "iterations": 5,
+    "mean_ms": 14.46,
+    "p50_ms": 8.452,
+    "p95_ms": 28.362
+  },
+  "concurrent_connector_reads": {
+    "concurrency": 20,
+    "rows_per_source": 200,
+    "elapsed_ms": 198.33,
+    "requests_per_second": 100.8
+  },
+  "query_compile_overhead": {
+    "provider": "mocked_static_sql",
+    "iterations": 25,
+    "mean_ms": 5.002,
+    "p50_ms": 4.703,
+    "p95_ms": 5.539
+  },
+  "federation_hash_join": {
+    "rows_per_side": 500,
+    "joined_rows": 500,
+    "input_bytes_total": 13769,
+    "output_bytes": 8883,
+    "peak_memory_bytes": 340780,
+    "elapsed_ms": 25.33
+  },
+  "worker_cancel_overhead": {
+    "mode": "offline_simulated",
+    "iterations": 500,
+    "cancelled_verified": 500,
+    "elapsed_ms": 4.605,
+    "ops_per_second": 108577.6
+  },
+  "mcp_in_memory_overhead": {
+    "skipped": false,
+    "iterations": 10,
+    "mean_ms": 0.937,
+    "p50_ms": 0.503,
+    "p95_ms": 4.668
+  }
+}
