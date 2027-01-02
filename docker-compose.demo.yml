@@ -1,0 +1,259 @@
+# Reproducible zero-cost local demonstration environment for MORPHY.
+# Synthetic data only. Loopback-only bindings. Zero paid APIs or cloud hosting.
+# Usage:
+#   ./scripts/demo-env.ps1 -Action up
+#   ./scripts/demo-env.ps1 -Action up -IncludeExtraDbs
+#   ./scripts/demo-env.ps1 -Action down
+name: morphy-demo
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: morphy_demo
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: "${MORPHY_DEMO_PG_PASSWORD:?Set disposable MORPHY_DEMO_PG_PASSWORD}"
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - morphy-demo-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d morphy_demo"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  db-init:
+    image: postgres:17-alpine
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGDATABASE: morphy_demo
+      PGPASSWORD: "${MORPHY_DEMO_PG_PASSWORD:?Set disposable MORPHY_DEMO_PG_PASSWORD}"
+    volumes:
+      - ./tests:/tests:ro
+      - ./migrations:/migrations:ro
+      - ./scripts:/scripts:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if ! psql -X -tAc "SELECT 1 FROM information_schema.tables WHERE table_schema='morphy_private' AND table_name='query_jobs'" | grep -q 1; then
+          psql -X -v ON_ERROR_STOP=1 -f /tests/postgres-fixture.sql
+          for m in /migrations/*.sql; do
+            echo "Applying $$m"
+            psql -X -v ON_ERROR_STOP=1 -f "$$m"
+          done
+        fi
+        psql -X -v ON_ERROR_STOP=1 -f /scripts/seed-demo.sql
+
+  redis:
+    image: redis/redis-stack-server:7.4.0-v8
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:56379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.worker
+    image: morphy-engine:demo
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    environment:
+      MORPHY_SUPABASE_URL: "http://127.0.0.1:55421"
+      MORPHY_SUPABASE_PUBLIC_KEY: "demo-local-only-not-for-production"
+      MORPHY_CONTROL_DSN: "postgresql://postgres:${MORPHY_DEMO_PG_PASSWORD}@postgres:5432/morphy_demo"
+      MORPHY_ENCRYPTION_KEY: "${MORPHY_ENCRYPTION_KEY:?Set 32-byte base64 MORPHY_ENCRYPTION_KEY}"
+      MORPHY_RESULT_KEY: "${MORPHY_RESULT_KEY:?Set 32-byte base64 MORPHY_RESULT_KEY}"
+      MORPHY_RESULT_ROOT: /var/lib/morphy/results
+      MORPHY_TARGET_HOSTS: "postgres:5432,127.0.0.1:55432"
+      MORPHY_REDIS_URL: redis://redis:6379/0
+      MORPHY_INFERENCE_ENABLED: "${MORPHY_INFERENCE_ENABLED:-0}"
+      MORPHY_ALLOW_PAID_INFERENCE: "0"
+      MORPHY_JOBS_ENABLED: "1"
+      MORPHY_RESULTS_ENABLED: "1"
+      MORPHY_PRIVACY_RECEIPTS_STAGING: "1"
+      MORPHY_PRIVACY_RECEIPTS_DURABLE: "1"
+      MORPHY_RELEASE_GRANT_SECRET: "${MORPHY_RELEASE_GRANT_SECRET:?Set base64 MORPHY_RELEASE_GRANT_SECRET}"
+      MORPHY_MCP_APPROVALS_STAGING: "0"
+      MORPHY_MCP_REMOTE_ENABLED: "0"
+      MORPHY_MONGODB_STAGING: "0"
+      MORPHY_CLICKHOUSE_STAGING: "0"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - morphy-demo-results:/var/lib/morphy/results
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/live', timeout=3)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    image: morphy-engine:demo
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    environment:
+      MORPHY_SUPABASE_URL: "http://127.0.0.1:55421"
+      MORPHY_SUPABASE_PUBLIC_KEY: "demo-local-only-not-for-production"
+      MORPHY_CONTROL_DSN: "postgresql://postgres:${MORPHY_DEMO_PG_PASSWORD}@postgres:5432/morphy_demo"
+      MORPHY_ENCRYPTION_KEY: "${MORPHY_ENCRYPTION_KEY:?Set 32-byte base64 MORPHY_ENCRYPTION_KEY}"
+      MORPHY_RESULT_KEY: "${MORPHY_RESULT_KEY:?Set 32-byte base64 MORPHY_RESULT_KEY}"
+      MORPHY_RESULT_ROOT: /var/lib/morphy/results
+      MORPHY_TARGET_HOSTS: "postgres:5432,127.0.0.1:55432"
+      MORPHY_JOBS_ENABLED: "1"
+      MORPHY_RESULTS_ENABLED: "1"
+      MORPHY_ALLOW_PAID_INFERENCE: "0"
+    volumes:
+      - morphy-demo-results:/var/lib/morphy/results
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    command: ["python", "-m", "app.engine.jobs", "--poll-interval", "1.0", "--heartbeat-interval", "10.0"]
+
+  retention:
+    image: morphy-engine:demo
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
+    environment:
+      MORPHY_SUPABASE_URL: "http://127.0.0.1:55421"
+      MORPHY_SUPABASE_PUBLIC_KEY: "demo-local-only-not-for-production"
+      MORPHY_CONTROL_DSN: "postgresql://postgres:${MORPHY_DEMO_PG_PASSWORD}@postgres:5432/morphy_demo"
+      MORPHY_ENCRYPTION_KEY: "${MORPHY_ENCRYPTION_KEY:?Set 32-byte base64 MORPHY_ENCRYPTION_KEY}"
+      MORPHY_RESULT_KEY: "${MORPHY_RESULT_KEY:?Set 32-byte base64 MORPHY_RESULT_KEY}"
+      MORPHY_RESULT_ROOT: /var/lib/morphy/results
+      MORPHY_TARGET_HOSTS: "postgres:5432,127.0.0.1:55432"
+      MORPHY_JOBS_ENABLED: "1"
+      MORPHY_RESULTS_ENABLED: "1"
+      MORPHY_RETENTION_ENABLED: "1"
+      MORPHY_ALLOW_PAID_INFERENCE: "0"
+    volumes:
+      - morphy-demo-results:/var/lib/morphy/results
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    command: ["python", "-m", "app.engine.retention"]
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.demo
+    image: morphy-studio:demo
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5173:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:8080/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  mysql:
+    image: mysql:8.4
+    profiles: ["extra-dbs"]
+    environment:
+      MYSQL_ROOT_PASSWORD: "${MORPHY_DEMO_MYSQL_PASSWORD:-fixture-root}"
+    ports:
+      - "127.0.0.1:55336:3306"
+    volumes:
+      - ./tests/mysql-family.sql:/docker-entrypoint-initdb.d/01-fixture.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "--silent", "-h", "127.0.0.1"]
+      interval: 5s
+      timeout: 3s
+      retries: 25
+
+  mariadb:
+    image: mariadb:11.4
+    profiles: ["extra-dbs"]
+    environment:
+      MARIADB_ROOT_PASSWORD: "${MORPHY_DEMO_MARIADB_PASSWORD:-fixture-root}"
+    ports:
+      - "127.0.0.1:55337:3306"
+    volumes:
+      - ./tests/mysql-family.sql:/docker-entrypoint-initdb.d/01-fixture.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 3s
+      retries: 25
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    profiles: ["extra-dbs"]
+    ports:
+      - "127.0.0.1:58123:8123"
+    volumes:
+      - ./tests/clickhouse-fixture.sql:/docker-entrypoint-initdb.d/01-fixture.sql:ro
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8123/ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  mongodb:
+    image: mongo:8.0
+    profiles: ["extra-dbs"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: "${MORPHY_DEMO_MONGO_ROOT_USER:-fixture-root}"
+      MONGO_INITDB_ROOT_PASSWORD: "${MORPHY_DEMO_MONGO_ROOT_PASSWORD:-fixture-root-pw}"
+    ports:
+      - "127.0.0.1:57017:27017"
+    volumes:
+      - ./tests/mongodb-fixture.js:/docker-entrypoint-initdb.d/01-fixture.js:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval 'db.adminCommand({ping:1}).ok' | grep -q 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["local-ai"]
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - morphy-demo-ollama:/root/.ollama
+
+volumes:
+  morphy-demo-pg:
+  morphy-demo-results:
+  morphy-demo-ollama:

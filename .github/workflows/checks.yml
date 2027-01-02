@@ -136,6 +136,9 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f tests/typed-job-sources.sql
           psql -X -v ON_ERROR_STOP=1 -f tests/federation-approvals.sql
           psql -X -v ON_ERROR_STOP=1 -f tests/federation-quotas.sql
+          psql -X -v ON_ERROR_STOP=1 -f tests/mongo-jobs.sql
+          psql -X -v ON_ERROR_STOP=1 -f tests/mcp-approvals.sql
+          psql -X -v ON_ERROR_STOP=1 -f tests/privacy-receipts-durable.sql
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

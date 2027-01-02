@@ -1,9 +1,10 @@
 # MORPHY MCP Tool Readiness Matrix
 
-- **Updated:** 2027-01-02 (`engine/release-candidate-integration`)
+- **Updated:** 2027-01-02 (`engine/rc-final-gates` off `engine/release-candidate-integration` @ `ecf6c62`)
+- **Backend human-approval contracts:** Implemented in `backend/app/engine/mcp_approvals.py` + `migrations/033_mcp_human_approvals.sql` (default-off `MORPHY_MCP_APPROVALS_STAGING=0`, `MORPHY_MCP_REMOTE_EXPORT_AUTH_ENABLED=0`, blocked on Vercel, strict `approver_id <> proposer_id` in both API and PostgreSQL `CHECK`, zero raw SQL stored, `withheld_only=True` for result retrieval, `bytes_exposed=False` for exports; verified by `test_mcp_approvals.py`).
 - **Transports:**
-  - Local **`stdio`** (`backend/app/mcp_server.py`) — tested end-to-end with pinned MCP SDK `2.x` subprocess (`test_mcp_interop.py`: **4/4 passed**).
-  - Remote **Streamable HTTP** (`backend/app/mcp_http.py`, prefix `/api/v2/mcp-remote`) — default-off (`MORPHY_MCP_REMOTE_ENABLED=0`), tested via FastAPI (`test_mcp_http.py`: **4/4 passed**). Never connects directly to customer databases.
+  - Local **`stdio`** (`backend/app/mcp_server.py`) — verified with pinned MCP SDK `2.x` in CI `backend` job on `ecf6c62` (local host Python currently has `mcp==1.23.3`, so `test_mcp_interop.py` / 6 `mcp>=2` tests require `mcp>=2,<3`).
+  - Remote **Streamable HTTP** (`backend/app/mcp_http.py`, prefix `/api/v2/mcp-remote`) — default-off (`MORPHY_MCP_REMOTE_ENABLED=0`), verified in CI on `ecf6c62`. `execute_query`, `get_results`, and `export_results` remain default-disabled on remote HTTP until owner enables staging flags.
 - **Self-approval prohibition:** No `approve_*` tool is exposed over stdio or Streamable HTTP; all `approve*` calls are rejected with `self_approval_forbidden`.
 
 ## 1. All 15 Governed MCP Tools
@@ -22,9 +23,9 @@
 | `get_data_lineage` | `MORPHY_MCP_RESULT_TOOLS_ENABLED` or `DISCOVERY` | OFF | No | No (column provenance only) | Available when gated |
 | `prepare_federation` | `MORPHY_MCP_FEDERATION_ENABLED` | OFF | Always returns `requires_human_approval=True` | No | Available when gated |
 | `submit_job` | `MORPHY_MCP_JOB_SUBMIT_ENABLED` | OFF | **Yes** (`human_approval_id` + `idempotency_key`) | No | Gated / fails closed without backend approval |
-| `execute_query` | `MORPHY_MCP_EXECUTION_ENABLED` | OFF | **Yes** (`human_approval_id`) | No | **Disabled** (`execution_disabled_pending_remote_authorization`) |
-| `get_results` | `MORPHY_MCP_RESULT_TOOLS_ENABLED` | OFF | **Yes** (raw rows blocked) | **No** (withheld-only metadata) | **Disabled** (`results_disabled_pending_remote_authorization`) |
-| `export_results` | `MORPHY_MCP_EXPORT_ENABLED` | OFF | **Yes** (remote auth incomplete) | **No** (metadata handle max) | **Disabled** (`export_disabled_pending_remote_authorization`) |
+| `execute_query` | `MORPHY_MCP_EXECUTION_ENABLED` + `MORPHY_MCP_APPROVALS_STAGING` | OFF | **Yes** (`human_approval_id` verified via `/api/v2/mcp/approvals/{id}`) | No | **Default-disabled** (backend approval contract implemented; flag off pending sign-off) |
+| `get_results` | `MORPHY_MCP_RESULT_TOOLS_ENABLED` + `MORPHY_MCP_APPROVALS_STAGING` | OFF | **Yes** (`/api/v2/mcp/result-authorizations/{id}`, raw rows blocked) | **No** (`withheld_only=True`) | **Default-disabled** (backend approval contract implemented; flag off pending sign-off) |
+| `export_results` | `MORPHY_MCP_EXPORT_ENABLED` + `MORPHY_MCP_APPROVALS_STAGING` + `MORPHY_MCP_REMOTE_EXPORT_AUTH_ENABLED` | OFF | **Yes** (`/api/v2/mcp/export-authorizations/{id}`) | **No** (`bytes_exposed=False`) | **Default-disabled** (backend approval contract implemented; `remote_authorized` defaults `False`) |
 
 ## 2. Client Compatibility Status (Honest Reporting)
 
