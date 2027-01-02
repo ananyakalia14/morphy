@@ -153,10 +153,16 @@ export function ConnectWizard({
             <b>CSV / Parquet import</b>
             <span>Upload one file, up to 1 MB and 20,000 rows.</span>
           </button>
-          {["MongoDB", "Snowflake", "BigQuery", "DuckDB", "ClickHouse"].map((n) => (
+          {[
+            ["DuckDB", "Adapter verified (optional extra; staging enablement required)"],
+            ["ClickHouse", "Hardened adapter & staging API (default disabled pending rollout)"],
+            ["MongoDB", "Typed read-only staging contract (default disabled; loopback v1)"],
+            ["Snowflake", "Adapter implemented; blocked on authorized sandbox"],
+            ["BigQuery", "Adapter implemented; blocked on authorized sandbox"],
+          ].map(([n, status]) => (
             <div key={n} className="choice soon" aria-disabled="true">
               <b>{n}</b>
-              <span>Coming soon</span>
+              <span>{status}</span>
             </div>
           ))}
         </div>
