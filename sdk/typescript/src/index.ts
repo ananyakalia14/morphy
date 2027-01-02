@@ -4,7 +4,7 @@
  */
 
 export type ExportFormat = "csv" | "parquet";
-export type ProviderName = "groq" | "cloudflare" | "openrouter";
+export type ProviderName = "groq" | "cloudflare" | "openrouter" | "gemini" | "nvidia";
 
 export interface HealthResponse {
   status: string;
@@ -165,6 +165,14 @@ export class MorphySDKClient {
     return this.requestJson("GET", "/api/health");
   }
 
+  healthLive(): Promise<{ status: string; service: string }> {
+    return this.requestJson("GET", "/api/health/live");
+  }
+
+  healthReady(): Promise<Record<string, unknown>> {
+    return this.requestJson("GET", "/api/health/ready");
+  }
+
   getSchema(databaseId: string): Promise<SchemaResponse> {
     return this.requestJson("GET", `/api/engine/databases/${assertUuid(databaseId, "databaseId")}/schema`, {
       requireAuth: true,
@@ -241,6 +249,116 @@ export class MorphySDKClient {
 
   deleteProviderSettings(orgId: string): Promise<ProviderSettingsResponse> {
     return this.requestJson("DELETE", `/api/v2/ai/workspaces/${assertUuid(orgId, "orgId")}/provider`, {
+      requireAuth: true,
+    });
+  }
+
+  putProviderSettings(
+    orgId: string,
+    payload: {
+      provider: ProviderName;
+      model: string;
+      api_key: string;
+      free_account_confirmed: true;
+      account_id?: string;
+    },
+  ): Promise<ProviderSettingsResponse> {
+    if (payload.free_account_confirmed !== true) {
+      throw new Error("free_account_confirmed must be explicitly true.");
+    }
+    return this.requestJson("PUT", `/api/v2/ai/workspaces/${assertUuid(orgId, "orgId")}/provider`, {
+      body: payload,
+      requireAuth: true,
+    });
+  }
+
+  probeProvider(orgId: string): Promise<Record<string, unknown>> {
+    return this.requestJson("POST", `/api/v2/ai/workspaces/${assertUuid(orgId, "orgId")}/provider/probe`, {
+      requireAuth: true,
+    });
+  }
+
+  getPrivacyPreview(jobId: string, orgId: string): Promise<Record<string, unknown>> {
+    return this.requestJson("GET", `/api/v2/jobs/${assertUuid(jobId, "jobId")}/privacy-preview`, {
+      query: { org_id: assertUuid(orgId, "orgId") },
+      requireAuth: true,
+    });
+  }
+
+  getPrivacyReceipt(jobId: string, receiptId: string, orgId: string): Promise<Record<string, unknown>> {
+    return this.requestJson(
+      "GET",
+      `/api/v2/jobs/${assertUuid(jobId, "jobId")}/privacy-receipts/${assertUuid(receiptId, "receiptId")}`,
+      {
+        query: { org_id: assertUuid(orgId, "orgId") },
+        requireAuth: true,
+      },
+    );
+  }
+
+  getSanitizedReceipt(receiptId: string, orgId: string): Promise<Record<string, unknown>> {
+    return this.requestJson("GET", `/api/v2/privacy/receipts/${assertUuid(receiptId, "receiptId")}`, {
+      query: { org_id: assertUuid(orgId, "orgId") },
+      requireAuth: true,
+    });
+  }
+
+  prepareFederation(orgId: string, plan: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.requestJson("POST", "/api/v2/federation/preparations", {
+      body: { org_id: assertUuid(orgId, "orgId"), plan },
+      requireAuth: true,
+    });
+  }
+
+  approveFederation(approvalId: string, orgId: string, confirm: true): Promise<Record<string, unknown>> {
+    if (confirm !== true) throw new Error("Explicit confirm=true is required.");
+    return this.requestJson(
+      "POST",
+      `/api/v2/federation/preparations/${assertUuid(approvalId, "approvalId")}/approve`,
+      {
+        body: { org_id: assertUuid(orgId, "orgId"), confirm: true },
+        requireAuth: true,
+      },
+    );
+  }
+
+  submitFederation(
+    approvalId: string,
+    orgId: string,
+    idempotencyKey: string,
+  ): Promise<Record<string, unknown>> {
+    return this.requestJson(
+      "POST",
+      `/api/v2/federation/preparations/${assertUuid(approvalId, "approvalId")}/submit`,
+      {
+        body: { org_id: assertUuid(orgId, "orgId") },
+        headers: { "Idempotency-Key": idempotencyKey },
+        requireAuth: true,
+      },
+    );
+  }
+
+  getFederationJob(jobId: string, orgId: string): Promise<Record<string, unknown>> {
+    return this.requestJson("GET", `/api/v2/federation/jobs/${assertUuid(jobId, "jobId")}`, {
+      query: { org_id: assertUuid(orgId, "orgId") },
+      requireAuth: true,
+    });
+  }
+
+  cancelFederationJob(jobId: string, orgId: string): Promise<Record<string, unknown>> {
+    return this.requestJson("POST", `/api/v2/federation/jobs/${assertUuid(jobId, "jobId")}/cancel`, {
+      query: { org_id: assertUuid(orgId, "orgId") },
+      requireAuth: true,
+    });
+  }
+
+  validateMcpQuery(orgId: string, databaseId: string, sql: string): Promise<Record<string, unknown>> {
+    return this.requestJson("POST", "/api/v2/mcp/validate-query", {
+      body: {
+        org_id: assertUuid(orgId, "orgId"),
+        database_id: assertUuid(databaseId, "databaseId"),
+        sql,
+      },
       requireAuth: true,
     });
   }

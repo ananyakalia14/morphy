@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 import httpx
 
 ExportFormat = Literal["csv", "parquet"]
-ProviderName = Literal["groq", "cloudflare", "openrouter"]
+ProviderName = Literal["groq", "cloudflare", "openrouter", "gemini", "nvidia"]
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _MAX_EXPORT_BYTES = 10 * 1024 * 1024
@@ -134,6 +134,12 @@ class MorphySDKClient:
 
     def health(self) -> dict[str, Any]:
         return self._request_json("GET", "/api/health")
+
+    def health_live(self) -> dict[str, Any]:
+        return self._request_json("GET", "/api/health/live")
+
+    def health_ready(self) -> dict[str, Any]:
+        return self._request_json("GET", "/api/health/ready")
 
     def get_schema(self, database_id: str | UUID) -> dict[str, Any]:
         db_id = _validate_uuid(database_id, "database_id")
@@ -282,5 +288,143 @@ class MorphySDKClient:
         return self._request_json(
             "DELETE",
             f"/api/v2/ai/workspaces/{_validate_uuid(org_id, 'org_id')}/provider",
+            require_auth=True,
+        )
+
+    def probe_provider(self, org_id: str | UUID) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/v2/ai/workspaces/{_validate_uuid(org_id, 'org_id')}/provider/probe",
+            require_auth=True,
+        )
+
+    def list_provider_evaluations(self, org_id: str | UUID) -> dict[str, Any]:
+        return self._request_json(
+            "GET",
+            f"/api/v2/ai/workspaces/{_validate_uuid(org_id, 'org_id')}/provider/evaluations",
+            require_auth=True,
+        )
+
+    # --- Privacy preview, receipts, and release review (feature-flagged) ---
+
+    def get_privacy_preview(self, job_id: str | UUID, org_id: str | UUID) -> dict[str, Any]:
+        return self._request_json(
+            "GET",
+            f"/api/v2/jobs/{_validate_uuid(job_id, 'job_id')}/privacy-preview",
+            params={"org_id": _validate_uuid(org_id, "org_id")},
+            require_auth=True,
+        )
+
+    def get_privacy_receipt(
+        self, job_id: str | UUID, receipt_id: str | UUID, org_id: str | UUID
+    ) -> dict[str, Any]:
+        return self._request_json(
+            "GET",
+            f"/api/v2/jobs/{_validate_uuid(job_id, 'job_id')}/privacy-receipts/{_validate_uuid(receipt_id, 'receipt_id')}",
+            params={"org_id": _validate_uuid(org_id, "org_id")},
+            require_auth=True,
+        )
+
+    def get_sanitized_receipt(self, receipt_id: str | UUID, org_id: str | UUID) -> dict[str, Any]:
+        return self._request_json(
+            "GET",
+            f"/api/v2/privacy/receipts/{_validate_uuid(receipt_id, 'receipt_id')}",
+            params={"org_id": _validate_uuid(org_id, "org_id")},
+            require_auth=True,
+        )
+
+    def get_release_review(self, job_id: str | UUID, org_id: str | UUID) -> dict[str, Any]:
+        return self._request_json(
+            "GET",
+            f"/api/v2/jobs/{_validate_uuid(job_id, 'job_id')}/release-review",
+            params={"org_id": _validate_uuid(org_id, "org_id")},
+            require_auth=True,
+        )
+
+    def revoke_release_review(self, job_id: str | UUID, org_id: str | UUID) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/v2/jobs/{_validate_uuid(job_id, 'job_id')}/release-review/revoke",
+            params={"org_id": _validate_uuid(org_id, "org_id")},
+            require_auth=True,
+        )
+
+    # --- Federation staging lifecycle (MORPHY_FEDERATION_STAGING=1) ---
+
+    def prepare_federation(self, org_id: str | UUID, plan: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            "/api/v2/federation/preparations",
+            payload={"org_id": _validate_uuid(org_id, "org_id"), "plan": plan},
+            require_auth=True,
+        )
+
+    def get_federation_preparation(self, approval_id: str | UUID, org_id: str | UUID) -> dict[str, Any]:
+        return self._request_json(
+            "GET",
+            f"/api/v2/federation/preparations/{_validate_uuid(approval_id, 'approval_id')}",
+            params={"org_id": _validate_uuid(org_id, "org_id")},
+            require_auth=True,
+        )
+
+    def approve_federation(
+        self, approval_id: str | UUID, org_id: str | UUID, *, confirm: bool
+    ) -> dict[str, Any]:
+        if confirm is not True:
+            raise ValueError("Explicit confirm=True is required to approve a federation plan.")
+        return self._request_json(
+            "POST",
+            f"/api/v2/federation/preparations/{_validate_uuid(approval_id, 'approval_id')}/approve",
+            payload={"org_id": _validate_uuid(org_id, "org_id"), "confirm": True},
+            require_auth=True,
+        )
+
+    def submit_federation(
+        self, approval_id: str | UUID, org_id: str | UUID, *, idempotency_key: str | None = None
+    ) -> dict[str, Any]:
+        key = _validate_idempotency_key(idempotency_key or f"morphy-fed-{uuid4().hex}")
+        return self._request_json(
+            "POST",
+            f"/api/v2/federation/preparations/{_validate_uuid(approval_id, 'approval_id')}/submit",
+            payload={"org_id": _validate_uuid(org_id, "org_id")},
+            headers={"Idempotency-Key": key},
+            require_auth=True,
+        )
+
+    def get_federation_job(self, job_id: str | UUID, org_id: str | UUID) -> dict[str, Any]:
+        return self._request_json(
+            "GET",
+            f"/api/v2/federation/jobs/{_validate_uuid(job_id, 'job_id')}",
+            params={"org_id": _validate_uuid(org_id, "org_id")},
+            require_auth=True,
+        )
+
+    def cancel_federation_job(self, job_id: str | UUID, org_id: str | UUID) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/v2/federation/jobs/{_validate_uuid(job_id, 'job_id')}/cancel",
+            params={"org_id": _validate_uuid(org_id, "org_id")},
+            require_auth=True,
+        )
+
+    def get_federation_results(self, job_id: str | UUID, org_id: str | UUID) -> dict[str, Any]:
+        return self._request_json(
+            "GET",
+            f"/api/v2/federation/jobs/{_validate_uuid(job_id, 'job_id')}/results",
+            params={"org_id": _validate_uuid(org_id, "org_id")},
+            require_auth=True,
+        )
+
+    # --- MCP discovery & policy validation (staging) ---
+
+    def validate_mcp_query(self, org_id: str | UUID, database_id: str | UUID, sql: str) -> dict[str, Any]:
+        return self._request_json(
+            "POST",
+            "/api/v2/mcp/validate-query",
+            payload={
+                "org_id": _validate_uuid(org_id, "org_id"),
+                "database_id": _validate_uuid(database_id, "database_id"),
+                "sql": sql,
+            },
             require_auth=True,
         )
