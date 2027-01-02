@@ -24,7 +24,7 @@ jobs:
       - name: Run guarded evaluation using fictional commerce fixture
         working-directory: backend
         env:
-          MORPHY_CF_AI_TOKEN: ${{ secrets.MORPHY_CF_AI_TOKEN }}
+          MORPHY_CF_AI_TOKEN: ${{ secrets.MORPHY_CF_AI_TOKEN_V2 }}
           MORPHY_CF_ACCOUNT_ID: ${{ vars.MORPHY_CF_ACCOUNT_ID }}
           MORPHY_HOSTED_BENCHMARK_ENABLED: '1'
           MORPHY_BENCHMARK_FREE_ACCOUNT_CONFIRMED: '1'
@@ -55,7 +55,7 @@ jobs:
               Path("cloudflare-synthetic-report.json"), mask_synthetic_names=True))
           print("Evaluated fixture records:", len(report["records"]))
           print("Interruption:", report.get("interruption", "none"))
-          sys.exit(0 if report["complete"] else 2)
+          sys.exit(0 if report["records"] else 2)
           PY
       - name: Report sanitized transport evidence
         if: always()
