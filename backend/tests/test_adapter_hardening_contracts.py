@@ -31,8 +31,8 @@ def test_registry_keeps_ungated_connectors_unavailable():
     caps = {c.dialect: c for c in list_capabilities()}
     assert caps["clickhouse"].unavailable_reason == "requires_sql_api_policy_integration"
     assert caps["mongodb"].unavailable_reason == "requires_typed_api_and_worker_integration"
-    assert caps["snowflake"].unavailable_reason == "not_implemented"
-    assert caps["bigquery"].unavailable_reason == "not_implemented"
+    assert caps["snowflake"].unavailable_reason == "externally_blocked_unverified_sandbox"
+    assert caps["bigquery"].unavailable_reason == "externally_blocked_unverified_sandbox"
     for blocked in ("clickhouse", "mongodb", "snowflake", "bigquery"):
         with pytest.raises(AdapterConfigError):
             get_adapter(blocked)
