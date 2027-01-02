@@ -579,6 +579,9 @@ export function Workspace({
       if (h === "#team") return "People";
       if (h === "#queries") return "Saved queries";
       if (h === "#governance") return "Roles & access";
+      if (h === "#privacy") return "Privacy receipts";
+      if (h === "#jobs" || h === "#federation") return "Jobs & federation";
+      if (h === "#mcp") return "MCP setup";
       if (h === "#activity") return "Activity";
       return "Home";
     }),

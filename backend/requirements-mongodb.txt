@@ -1,2 +1,4 @@
 -r requirements.txt
 pymongo>=4.10,<5
+dnspython>=2.6,<3
+certifi>=2024.0
