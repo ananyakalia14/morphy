@@ -31,33 +31,31 @@ jobs:
           PYTHONUNBUFFERED: '1'
         run: |
           python - <<'PY'
-          import os, re, sys, subprocess
+          import asyncio, os, re, sys
+          from pathlib import Path
           import httpx
-          token = os.environ.get("MORPHY_CF_AI_TOKEN", "")
-          if not token:
+          from app.engine.evaluate_hosted import run
+          # A specific account is mandatory. No discovery or account fallback.
+          if not os.environ.get("MORPHY_CF_AI_TOKEN"):
               sys.exit("Missing encrypted Cloudflare test secret.")
           account = os.environ.get("MORPHY_CF_ACCOUNT_ID", "")
-          if not account:
-              try:
-                  with httpx.Client(timeout=10, follow_redirects=False, trust_env=False) as client:
-                      response = client.get("https://api.cloudflare.com/client/v4/accounts", headers={"Authorization": "Bearer " + token})
-                      print("Account discovery HTTP:", response.status_code)
-                      if response.status_code != 200:
-                          sys.exit("Account discovery unavailable; set the MORPHY_CF_ACCOUNT_ID environment variable.")
-                      payload = response.json()
-                      entries = payload.get("result", [])
-                      if len(entries) != 1 or payload.get("result_info", {}).get("total_count", len(entries)) != 1:
-                          sys.exit("Ambiguous account discovery; set MORPHY_CF_ACCOUNT_ID.")
-                      account = entries[0]["id"]
-              except (httpx.HTTPError, ValueError, KeyError, TypeError):
-                  sys.exit("Account discovery failed; set MORPHY_CF_ACCOUNT_ID.")
           if not re.fullmatch(r"[a-fA-F0-9]{32}", account):
-              sys.exit("Invalid Cloudflare account ID.")
-          os.environ["MORPHY_CF_ACCOUNT_ID"] = account
-          sys.exit(subprocess.call([sys.executable, "-m", "app.engine.evaluate_hosted",
-              "--provider", "cloudflare", "--model", "@cf/google/gemma-4-26b-a4b-it",
-              "--per-category", "1", "--request-limit", "10",
-              "--mask-synthetic-names", "--output", "cloudflare-synthetic-report.json"]))
+              sys.exit("Missing or invalid isolated Cloudflare account ID.")
+          # This harness prints only status codes, never URL, headers, body or token.
+          original_client = httpx.AsyncClient
+          async def report_status(response):
+              print("Workers AI HTTP:", int(response.status_code), flush=True)
+          class DiagnosticClient(original_client):
+              def __init__(self, *args, **kwargs):
+                  kwargs["event_hooks"] = {"response": [report_status]}
+                  super().__init__(*args, **kwargs)
+          httpx.AsyncClient = DiagnosticClient
+          report = asyncio.run(run(
+              "cloudflare", "@cf/google/gemma-4-26b-a4b-it", 1, 2,
+              Path("cloudflare-synthetic-report.json"), mask_synthetic_names=True))
+          print("Evaluated fixture records:", len(report["records"]))
+          print("Interruption:", report.get("interruption", "none"))
+          sys.exit(0 if report["complete"] else 2)
           PY
       - name: Report sanitized transport evidence
         if: always()
