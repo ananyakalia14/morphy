@@ -216,3 +216,34 @@ jobs:
       - name: Run CLI test suite (including token refresh and exit codes)
         run: python -m pytest cli/tests -v
 
+  docker-demo-smoke:
+    name: docker-demo-smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Boot full zero-cost Docker demo stack and verify E2E health
+        run: |
+          sh scripts/demo-env.sh up
+          trap 'sh scripts/demo-env.sh down' EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8000/api/health/ready >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -sf http://127.0.0.1:8000/api/health/live | grep -q '"alive"'
+          curl -sf http://127.0.0.1:8000/api/health/ready | grep -q '"ready"'
+          curl -sf http://127.0.0.1:5173/ | grep -qi '<html'
+          curl -sf http://127.0.0.1:5173/api/health/live | grep -q '"alive"'
+          curl -sf http://127.0.0.1:8000/api/sample/schema | grep -q '"orders"'
+          curl -sf -X POST http://127.0.0.1:8000/api/sample/query -H 'Content-Type: application/json' -d '{"sql":"SELECT product, SUM(amount) AS total FROM orders GROUP BY product"}' | grep -q '"rows"'
+          docker compose -f docker-compose.demo.yml --env-file .local/demo.env exec -T worker python -m app.engine.jobs --healthcheck | grep -q '"ok":true'
+          docker compose -f docker-compose.demo.yml --env-file .local/demo.env exec -T postgres psql -U postgres -d morphy_demo -tAc "SELECT count(*) FROM demo_data.orders" | grep -q '8'
+          docker compose -f docker-compose.demo.yml --env-file .local/demo.env exec -T postgres psql -U postgres -d morphy_demo -tAc "SELECT count(*) FROM morphy_private.privacy_receipts" | grep -q '1'
+          docker compose -f docker-compose.demo.yml --env-file .local/demo.env exec -T postgres psql -U postgres -d morphy_demo -tAc "SELECT count(*) FROM morphy_private.mongo_schema_snapshots" | grep -q '1'
+          docker compose -f docker-compose.demo.yml --env-file .local/demo.env ps
+      - name: Print demo logs on failure
+        if: failure()
+        run: docker compose -f docker-compose.demo.yml --env-file .local/demo.env logs --no-color --tail=80 || true
+

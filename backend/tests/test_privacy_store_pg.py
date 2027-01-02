@@ -236,3 +236,89 @@ def test_durable_dispatch_single_winner_replay_and_revocation():
         assert denied.allowed is False and denied.reason_code == "grant_revoked"
 
     asyncio.run(scenario())
+
+
+def test_privacy_receipt_api_durable_mode_fails_closed_and_masks(monkeypatch):
+    import base64
+    import json
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.engine import api, privacy_receipt_api
+
+    db = _FakeDurableDB()
+    monkeypatch.setenv("MORPHY_PRIVACY_RECEIPTS_STAGING", "1")
+    monkeypatch.setenv("MORPHY_PRIVACY_RECEIPTS_DURABLE", "1")
+    monkeypatch.setenv("MORPHY_RELEASE_GRANT_SECRET", base64.urlsafe_b64encode(SECRET).decode())
+    monkeypatch.setenv("MORPHY_PRIVACY_POLICY_VERSION", POLICY)
+    monkeypatch.delenv("VERCEL", raising=False)
+
+    org_id, other_org, actor_id, other_actor, job_id = uuid4(), uuid4(), uuid4(), uuid4(), uuid4()
+    grant = privacy_dispatch.issue_release_grant(
+        SECRET,
+        org_id=org_id,
+        actor_id=actor_id,
+        job_id=job_id,
+        purpose="synthetic_benchmark",
+        allowed_positions=(0,),
+        policy_version=POLICY,
+    )
+
+    async def _connect(_cfg):
+        return db.conn()
+
+    monkeypatch.setattr(api, "control", _connect)
+    monkeypatch.setattr(api, "settings", lambda: object())
+    current_actor = {"id": actor_id}
+    app = FastAPI()
+    app.include_router(privacy_receipt_api.router)
+    app.dependency_overrides[api.identity] = lambda: current_actor["id"]
+
+    with TestClient(app) as client:
+        # PII in preview question is redacted & persisted durably.
+        resp = client.post(
+            "/api/v2/privacy/dispatch/preview",
+            json={
+                "org_id": str(org_id),
+                "job_id": str(job_id),
+                "purpose": "synthetic_benchmark",
+                "grant": grant.model_dump(mode="json"),
+                "provider": "groq",
+                "model": "openai/gpt-oss-20b",
+                "sanitized_question": "email alice@example.com revenue",
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["eligible"] is False
+        assert body["reason_code"] == "egress_content_blocked"
+        assert "alice@example.com" not in json.dumps(body)
+        rid = body["receipt"]["receipt_id"]
+
+        # Same tenant + actor can fetch from durable store.
+        ok_get = client.get(f"/api/v2/privacy/receipts/{rid}", params={"org_id": str(org_id)})
+        assert ok_get.status_code == 200
+
+        # Cross-tenant & cross-actor return 404 (zero existence oracle).
+        assert client.get(f"/api/v2/privacy/receipts/{rid}", params={"org_id": str(other_org)}).status_code == 404
+        current_actor["id"] = other_actor
+        assert client.get(f"/api/v2/privacy/receipts/{rid}", params={"org_id": str(org_id)}).status_code == 404
+
+    # Revoking the grant in DB causes durable preview to deny cleanly.
+    asyncio.run(
+        PostgresDispatchLedger.revoke_grant(
+            db.conn(), grant_id=grant.grant_id, org_id=org_id, revoked_by=actor_id
+        )
+    )
+    current_actor["id"] = actor_id
+    with TestClient(app) as client:
+        rev = client.post(
+            "/api/v2/privacy/dispatch/preview",
+            json={
+                "org_id": str(org_id),
+                "job_id": str(job_id),
+                "purpose": "synthetic_benchmark",
+                "grant": grant.model_dump(mode="json"),
+            },
+        )
+        assert rev.status_code == 200
+        assert rev.json()["eligible"] is False and rev.json()["reason_code"] == "grant_revoked"

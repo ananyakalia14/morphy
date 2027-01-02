@@ -46,7 +46,7 @@ class PostgresReceiptStore:
         self,
         config: Any,
         *,
-        connector: Callable[[Any], Awaitable[Any]] = api.control,
+        connector: Callable[[Any], Awaitable[Any]] | None = None,
     ) -> None:
         self._config = config
         self._connector = connector
@@ -98,7 +98,7 @@ class PostgresReceiptStore:
             raise privacy_receipt.ReceiptSecurityError("Receipt already exists and is immutable.")
 
     async def save(self, receipt: privacy_receipt.SanitizedPrivacyReceipt, *, actor_id: UUID) -> None:
-        conn = await self._connector(self._config)
+        conn = await (self._connector or api.control)(self._config)
         try:
             async with conn.transaction():
                 await self.save_in_transaction(conn, receipt, actor_id=actor_id)
@@ -155,7 +155,7 @@ class PostgresReceiptStore:
     async def fetch(
         self, receipt_id: UUID, *, org_id: UUID, actor_id: UUID
     ) -> privacy_receipt.SanitizedPrivacyReceipt | None:
-        conn = await self._connector(self._config)
+        conn = await (self._connector or api.control)(self._config)
         try:
             async with conn.transaction():
                 return await self.fetch_in_transaction(conn, receipt_id, org_id=org_id, actor_id=actor_id)

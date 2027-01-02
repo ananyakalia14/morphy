@@ -8,8 +8,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt requirements-parquet.txt requirements-mcp.txt ./
+RUN pip install --no-cache-dir -r requirements-parquet.txt -r requirements-mcp.txt
 
 COPY app ./app
 
