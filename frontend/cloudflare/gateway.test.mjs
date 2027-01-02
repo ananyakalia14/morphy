@@ -46,3 +46,15 @@ test("unexpected upstream HTML is never served on the frontend origin",async()=>
   const res=await handle(call("/api/health"),env,()=>new Response("<script>bad</script>",{headers:{"Content-Type":"text/html"}}));
   assert.equal(res.status,502);assert.equal((await res.json()).detail,"Unexpected engine response.");
 });
+
+
+test("privacy headers are fixed on every API response and failure",async()=>{
+  const expected={"x-content-type-options":"nosniff","x-frame-options":"DENY","referrer-policy":"no-referrer","x-robots-tag":"noindex, nofollow"};
+  const responses=[
+    await handle(call("/api/health"),env,()=>new Response('{"ok":true}',{headers:{"content-type":"application/json","referrer-policy":"unsafe-url","x-frame-options":"ALLOWALL","x-robots-tag":"index"}})),
+    await handle(call("/api/health"),{...env,MORPHY_ENGINE_ORIGIN:""},noCall),
+    await handle(call("/api/health",{headers:{Origin:"https://other.example"}}),env,noCall),
+    await handle(call("/api/health"),env,()=>new Response(null,{status:302,headers:{location:"https://other.example"}}))
+  ];
+  for(const res of responses)for(const [name,value] of Object.entries(expected))assert.equal(res.headers.get(name),value);
+});

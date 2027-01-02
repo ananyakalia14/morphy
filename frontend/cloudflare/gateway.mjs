@@ -2,8 +2,13 @@
 const REQUEST_HEADERS = ["accept","authorization","content-type","idempotency-key","range"];
 const RESPONSE_HEADERS = ["content-type","content-disposition","content-range","accept-ranges","retry-after","www-authenticate"];
 const METHODS = new Set(["GET","HEAD","POST","PUT","PATCH","DELETE"]);
+// API responses are never indexable or embeddable, including failure paths.
+const API_SECURITY_HEADERS = {
+  "X-Content-Type-Options":"nosniff", "X-Frame-Options":"DENY",
+  "Referrer-Policy":"no-referrer", "X-Robots-Tag":"noindex, nofollow"
+};
 function failure(status, detail) {
-  return Response.json({detail}, {status, headers:{"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
+  return Response.json({detail}, {status, headers:{"Cache-Control":"no-store",...API_SECURITY_HEADERS}});
 }
 function originFor(env) {
   if (typeof env.MORPHY_ENGINE_ORIGIN !== "string" || !env.MORPHY_ENGINE_ORIGIN) return null;
@@ -45,7 +50,7 @@ export async function handle(request, env, transport = fetch) {
       await result.body.cancel();
       return failure(502,"Unexpected engine response.");
     }
-    const out = new Headers({"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"});
+    const out = new Headers({"Cache-Control":"private, no-store",...API_SECURITY_HEADERS});
     for (const name of RESPONSE_HEADERS) {
       const value = result.headers.get(name);
       if (value !== null) out.set(name,value);

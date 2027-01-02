@@ -1,0 +1,6 @@
+# Only the isolated Cloudflare preview hostname; no production indexing change.
+https://morphy-studio-preview.ananyakalia2704.workers.dev/*
+  X-Robots-Tag: noindex, nofollow
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: no-referrer
