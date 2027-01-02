@@ -10,29 +10,33 @@ from __future__ import annotations
 
 import hmac
 import os
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 import asyncpg
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from pydantic import BaseModel, ConfigDict, Field
 
 from .. import api, jobs_api, quota
-from ..mongo_policy import MongoPolicyError, MongoSchemaSnapshot
+from ..mongo_policy import MongoCollectionSchema, MongoPolicyError, MongoSchemaSnapshot
 from ..result_api import HEADERS
 from .base import AdapterError, ExecutionLimits
 from .contracts import MongoTypedJobPayload
-from .mongodb import MongoDbAdapter
+from .mongodb import MongoDbAdapter, mongo_remote_tls_enabled
 from .mongodb_job import (
     MONGO_JOB_KIND,
     MONGO_KEY_VERSION,
     MONGO_STAGING_ENV,
     MongoJobSource,
+    load_mongo_schema_snapshot,
+    load_mongo_schema_snapshot_in_transaction,
     load_mongo_source,
     load_mongo_source_in_transaction,
     mongo_keyed,
     prepare_mongo_job,
     seal_mongo_envelope,
     to_effective_policy,
+    upsert_mongo_schema_snapshot,
 )
 
 router = APIRouter(
@@ -54,12 +58,36 @@ def enabled() -> bool:
     return True
 
 
-async def load_schema_snapshot(source: MongoJobSource) -> MongoSchemaSnapshot:
-    """Server-owned schema snapshot hook; fails closed when unconfigured."""
-    raise HTTPException(
-        503,
-        "MongoDB server-owned schema snapshot metadata is not configured for this source.",
-    )
+async def load_schema_snapshot(source: MongoJobSource, config: Any = None) -> MongoSchemaSnapshot:
+    """Load tamper-checked server-owned MongoDB schema snapshot (fails closed 503)."""
+    if config is None:
+        raise HTTPException(
+            503,
+            "MongoDB server-owned schema snapshot metadata is not configured for this source.",
+        )
+    try:
+        return await load_mongo_schema_snapshot(config, source)
+    except (asyncpg.UndefinedTableError, asyncpg.UndefinedFunctionError):
+        raise HTTPException(
+            503,
+            "Database schema migration 032 for MongoDB snapshots has not been applied yet.",
+        ) from None
+
+
+class MongoCollectionSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["collection"] = "collection"
+    fields: dict[str, Literal["string", "bool", "int", "long"]] = Field(min_length=1, max_length=256)
+
+
+class MongoSnapshotUpsert(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    org_id: UUID
+    database_id: UUID
+    database_name: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+    collections: dict[str, MongoCollectionSpec] = Field(min_length=1, max_length=128)
 
 
 def _public_job(row: Any) -> dict[str, Any]:
@@ -76,8 +104,100 @@ async def health(response: Response, _=Depends(enabled)) -> dict[str, Any]:
         "status": "staging_enabled",
         "dialect": "mongodb",
         "job_kind": MONGO_JOB_KIND,
+        "remote_tls_srv_enabled": mongo_remote_tls_enabled(),
         "production_ready": False,
     }
+
+
+@router.put("/snapshots")
+async def put_snapshot(
+    body: MongoSnapshotUpsert,
+    response: Response,
+    _=Depends(enabled),
+    actor: UUID = Depends(api.identity),
+    config: Any = Depends(api.settings),
+) -> dict[str, Any]:
+    """Admin-only endpoint to register a server-owned MongoDB schema snapshot."""
+    response.headers.update(HEADERS)
+    try:
+        snapshot = MongoSchemaSnapshot(
+            database=body.database_name,
+            collections={
+                cname: MongoCollectionSchema(
+                    name=cname,
+                    fields=dict(spec.fields),
+                    collection_type="collection",
+                )
+                for cname, spec in body.collections.items()
+            },
+        )
+    except (MongoPolicyError, ValueError) as error:
+        raise HTTPException(422, str(error)) from None
+
+    conn = await api.control(config)
+    try:
+        async with conn.transaction():
+            saved = await upsert_mongo_schema_snapshot(
+                conn, body.org_id, body.database_id, actor, snapshot
+            )
+            await conn.execute(
+                "INSERT INTO public.audit_events(org_id,actor_id,action,subject_id) "
+                "VALUES($1,$2,'mongo_snapshot.updated',$3)",
+                body.org_id,
+                actor,
+                body.database_id,
+            )
+            return {
+                "org_id": saved["org_id"],
+                "database_id": saved["database_id"],
+                "database_name": saved["database_name"],
+                "snapshot_digest": saved["snapshot_digest"],
+                "revision": saved["revision"],
+                "updated_at": saved["updated_at"],
+            }
+    except asyncpg.InsufficientPrivilegeError:
+        raise HTTPException(404, "MongoDB source unavailable.") from None
+    except (asyncpg.UndefinedTableError, asyncpg.UndefinedFunctionError):
+        raise HTTPException(
+            503,
+            "Database schema migration 032 for MongoDB snapshots has not been applied yet.",
+        ) from None
+    finally:
+        await conn.close()
+
+
+@router.get("/snapshots/{database_id}")
+async def get_snapshot(
+    database_id: UUID,
+    org_id: UUID,
+    response: Response,
+    _=Depends(enabled),
+    actor: UUID = Depends(api.identity),
+    config: Any = Depends(api.settings),
+) -> dict[str, Any]:
+    response.headers.update(HEADERS)
+    source = await load_mongo_source(config, actor, database_id, org_id)
+    conn = await api.control(config)
+    try:
+        async with conn.transaction():
+            snapshot = await load_mongo_schema_snapshot_in_transaction(conn, source)
+            return {
+                "org_id": org_id,
+                "database_id": database_id,
+                "database_name": snapshot.database,
+                "snapshot_digest": snapshot.digest(),
+                "collections": {
+                    cname: {"type": c.collection_type, "fields": dict(sorted(c.fields.items()))}
+                    for cname, c in sorted(snapshot.collections.items())
+                },
+            }
+    except (asyncpg.UndefinedTableError, asyncpg.UndefinedFunctionError):
+        raise HTTPException(
+            503,
+            "Database schema migration 032 for MongoDB snapshots has not been applied yet.",
+        ) from None
+    finally:
+        await conn.close()
 
 
 @router.post("/jobs", status_code=202)
@@ -95,7 +215,7 @@ async def submit_job(
 
     source = await load_mongo_source(config, actor, payload.database_id, payload.org_id)
     await quota.enforce(config, payload.org_id, actor, "job_submit")
-    snapshot = await load_schema_snapshot(source)
+    snapshot = await load_schema_snapshot(source, config)
     try:
         prepared = prepare_mongo_job(source, payload, snapshot=snapshot)
     except (MongoPolicyError, ValueError) as error:
@@ -168,10 +288,10 @@ async def submit_job(
                     409, "Idempotency key already used for a different request."
                 )
             return _public_job(row)
-    except asyncpg.CheckViolationError:
+    except (asyncpg.CheckViolationError, asyncpg.UndefinedTableError, asyncpg.UndefinedFunctionError):
         raise HTTPException(
             503,
-            "Database schema migration for mongo_read_v1 jobs has not been applied yet.",
+            "Database schema migration 032 for mongo_read_v1 jobs has not been applied yet.",
         ) from None
     except asyncpg.UniqueViolationError:
         raise HTTPException(
@@ -260,7 +380,7 @@ async def query(
     response.headers.update(HEADERS)
     source = await load_mongo_source(config, actor, payload.database_id, payload.org_id)
     await quota.enforce(config, payload.org_id, actor, "query")
-    snapshot = await load_schema_snapshot(source)
+    snapshot = await load_schema_snapshot(source, config)
     try:
         prepared = prepare_mongo_job(source, payload, snapshot=snapshot)
     except (MongoPolicyError, ValueError) as error:

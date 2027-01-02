@@ -118,3 +118,36 @@ def verify(secret,review,reviewer,key,challenge,signature,now):
         return raw,proof
     except (ValueError,TypeError,KeyError,InvalidSignature,OverflowError,RecursionError):
         raise AttestationDenied() from None
+
+
+def verify_stored_evidence(secret,review,evidence,key_config):
+    """Independently re-verify persisted attestation bytes against current keys.
+
+    Checks exact scope, current operator-pinned key, proposer!=reviewer,
+    current revision/status, server MAC, and Ed25519 signature at attested_at.
+    Returns the SHA-256 fingerprint of the verified reviewer key on success;
+    raises AttestationDenied on any mismatch, tampering, or key rotation.
+    """
+    try:
+        if (review["status"]!="proposed"
+            or evidence["org_id"]!=review["org_id"]
+            or evidence["job_id"]!=review["job_id"]
+            or evidence["revision"]!=review["revision"]
+            or evidence["proposer_id"]!=review["actor_id"]
+            or evidence["reviewer_id"]==review["actor_id"]):
+            raise AttestationDenied()
+        current_key=reviewer_key(key_config,review["org_id"],evidence["reviewer_id"])
+        stored_key=bytes(evidence["reviewer_public_key"])
+        if len(stored_key)!=32 or not hmac.compare_digest(stored_key,current_key):
+            raise AttestationDenied()
+        attested_at=evidence["attested_at"]
+        if attested_at.tzinfo is None:
+            raise AttestationDenied()
+        verify(secret,review,evidence["reviewer_id"],current_key,
+               encode(bytes(evidence["challenge"])),encode(bytes(evidence["signature"])),
+               int(attested_at.timestamp()))
+        return hashlib.sha256(current_key).hexdigest()
+    except AttestationDenied:
+        raise
+    except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
+        raise AttestationDenied() from None

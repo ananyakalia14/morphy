@@ -122,3 +122,48 @@ async def attest(job_id:UUID,org_id:UUID,body:Proof,response:Response,_=Depends(
             return {"status":"attested","revision":saved,"release_enabled":False}
     finally:
         await conn.close()
+
+
+@router.get("/jobs/{job_id}/release-review/attestations/verify")
+async def verify_attestation(job_id:UUID,org_id:UUID,response:Response,_=Depends(enabled),
+                             actor=Depends(api.identity),config=Depends(api.settings)):
+    """Independently verify stored attestation evidence against current keys & binding.
+
+    Read-only evidence check only; never returns raw challenge, signature, SQL,
+    or public key material, and never enables release.
+    """
+    response.headers.update(result_api.HEADERS)
+    conn=await api.control(config)
+    try:
+        async with conn.transaction():
+            await reviews.admin(conn,org_id,actor,lock=True)
+            review=await conn.fetchrow("""SELECT * FROM morphy_private.privacy_release_reviews
+                WHERE org_id=$1 AND job_id=$2""",org_id,job_id)
+            if review is None:
+                raise result_api.unavailable()
+            review=dict(review)
+            evidence=await conn.fetchrow("""SELECT * FROM morphy_private.release_review_attestations
+                WHERE org_id=$1 AND job_id=$2 AND revision=$3""",org_id,job_id,review["revision"])
+            if evidence is None:
+                return {"verified":False,"revision":review["revision"],
+                        "reason_code":"no_attestation_for_revision","release_enabled":False}
+            evidence=dict(evidence)
+            try:
+                owner=review["actor_id"]
+                await reviews.admin(conn,org_id,owner)
+                await reviews.admin(conn,org_id,evidence["reviewer_id"])
+                row=await result_api.manifest(conn,owner,org_id,job_id)
+                binding=job_auth.keyed(config.encryption_key,b"release-review",
+                    release_review.binding_fields(row,tuple(review["output_positions"]),review["request_row_cardinality"]))
+                if not hmac.compare_digest(binding,review["binding_hmac"]):
+                    raise attestation.AttestationDenied()
+                fingerprint=attestation.verify_stored_evidence(
+                    job_auth.key_for(config.encryption_key,b"release-attestation"),
+                    review,evidence,os.getenv("MORPHY_RELEASE_REVIEWER_KEYS",""))
+                return {"verified":True,"revision":review["revision"],
+                        "reviewer_key_fingerprint":fingerprint,"release_enabled":False}
+            except (attestation.AttestationDenied,HTTPException):
+                return {"verified":False,"revision":review["revision"],
+                        "reason_code":"attestation_invalid_or_stale","release_enabled":False}
+    finally:
+        await conn.close()

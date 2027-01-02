@@ -1,14 +1,14 @@
 # MORPHY Consolidated Release Candidate Summary
 
-- **Branch:** `engine/release-candidate-integration` (branched from PR #116 @ `d565b56`, includes PR #117 merged cleanly)
+- **Branch:** `engine/rc-final-gates` (branched from PR #118 `engine/release-candidate-integration` @ `ecf6c62`, includes PR #117 merged cleanly)
 - **Date:** 2027-01-02
-- **Release Readiness Status:** **NOT production-ready yet** — all independently actionable engineering work is implemented and locally verified, while mandatory live external gates (disposable staging Supabase, Docker live connector runs, Snowflake/BigQuery sandboxes, confirmed free-tier AI provider inference, remote MCP authorization contracts, multi-replica durable receipt/nonce storage, and owner merge approval) remain open.
+- **Release Readiness Status:** **NOT production-ready yet** — final engineering gates (CI SDK fix verified green on `ecf6c62`, migrations `032`–`034`, MongoDB TLS/SRV + snapshots, MCP backend human-approval contracts, durable DB-backed privacy receipt/nonce store, independent reviewer attestation verification, synthetic Docker demo stack, and Chrome headless browser E2E suite) are implemented and locally verified. Remaining open items require external access or owner approval: restricted read-only MongoDB Atlas test identity, Docker daemon startup for live local Compose execution, free-tier Snowflake/BigQuery/AI provider sandboxes, live staging Supabase E2E, CI run on `engine/rc-final-gates`, and owner approval before any merge to `main`.
 
 ## 1. Deliverables Index
 
 1. **Consolidated Release Candidate:** branch `engine/release-candidate-integration` ([PR Audit](PR_AUDIT_AND_INTEGRATION.md))
 2. **Test Evidence & Benchmarks:** this document + [offline_suite_summary.json](benchmarks/offline_suite_summary.json) + [ai_provider_mock_eval.json](benchmarks/ai_provider_mock_eval.json)
-3. **Reviewed Migration Chain:** `001`–`008` preserved, **`009` reserved**, `010`–`031` consecutive & unique (30 files; live PG 17 fresh apply runs in CI `sql-policies`)
+3. **Reviewed Migration Chain:** `001`–`008` preserved, **`009` reserved**, `010`–`034` consecutive & unique (33 files; `032` MongoDB typed jobs & snapshots, `033` MCP human approvals, `034` durable privacy receipts & nonces; live PG 17 apply runs in CI `sql-policies`)
 4. **Connector Readiness Matrix:** [CONNECTOR_INTEGRATION_READINESS_MATRIX.md](CONNECTOR_INTEGRATION_READINESS_MATRIX.md)
 5. **AI Provider Readiness Matrix:** [AI_PROVIDER_READINESS_MATRIX.md](AI_PROVIDER_READINESS_MATRIX.md)
 6. **MCP Tool Readiness Matrix:** [MCP_TOOL_READINESS_MATRIX.md](MCP_TOOL_READINESS_MATRIX.md)
@@ -21,15 +21,16 @@
 
 | Suite | Result | Duration / Notes |
 | --- | --- | --- |
-| Backend (`backend/tests`) | **722 passed, 27 skipped, 0 failed** | 28.48s (skips = live PG/MySQL/MariaDB/ClickHouse/MongoDB/Redis/Ollama fixtures; local Docker offline) |
-| CLI (`cli/tests`) | **103 passed, 0 failed** (5 Starlette deprecation warnings) | 27.33s (includes `test_v2_contract_compat.py`) |
-| Python SDK (`sdk/python/tests`) | **2 passed, 0 failed** | 0.81s |
-| TypeScript SDK (`sdk/typescript/test`) | **2 passed, 0 failed** | 207 ms (`tsc` strict build passed) |
-| Cloudflare Gateway (`frontend/cloudflare`) | **7 passed, 0 failed** | 209 ms (PR #117 fail-closed edge transport) |
-| Frontend Build (`tsc --noEmit && vite build`) | **Succeeded** | 7.74s (`2138 modules`) |
-| `compileall` (`cli`, `backend/app`, `sdk/python`) | **Exit 0** | Clean bytecode compile |
-| Migration Chain Check | **30 files OK** | `001`–`008`, `009` reserved, `010`–`031` unique & consecutive |
-| Secret Scan (changed/new non-test files) | **65 files checked, 0 hits** | Clean |
+| GitHub Actions CI (`ecf6c62`, PR #118) | **9/9 jobs SUCCESS** | `repository-checks` run `53323810157` (`website` incl. TS SDK, `backend`, `sql-policies`, 6 CLI matrix jobs) + 3 Vercel previews green |
+| Backend (`backend/tests`, excl. `test_mcp_interop.py`) | **715 passed, 28 skipped, 0 failed** *(6 `mcp>=2` version mismatches on local `mcp==1.23.3`)* | 17.27s (local Python lacks `mcp>=2,<3` required by `backend/requirements-mcp.txt`; CI installs `mcp>=2` and passed) |
+| CLI + Python SDK (`cli/tests` + `sdk/python/tests`) | **105 passed, 0 failed** (6 Starlette warnings) | 30.84s (`PYTHONPATH=cli;sdk/python`) |
+| TypeScript SDK (`sdk/typescript/test`) | **2 passed, 0 failed** | 296.57 ms (`./frontend/node_modules/.bin/tsc` strict build passed) |
+| Cloudflare Gateway (`frontend/cloudflare`) | **7 passed, 0 failed** | 233.98 ms (PR #117 fail-closed edge transport) |
+| Frontend Build (`tsc --noEmit && vite build`) | **Succeeded** | 8.90s (`2138 modules`) |
+| Frontend Chrome Browser E2E (`frontend/tests/e2e/morphy_e2e.py`) | **9/9 passed, 0 page errors** | 14s (auth, DB wizard, BYOK, privacy receipts, job execution, exports, federation, MCP setup, mobile viewport; mocked loopback Supabase & `/api`) |
+| `compileall` (`backend/app`, `cli/morphy_cli`, `sdk/python/morphy_sdk`) | **Exit 0** | Clean bytecode compile |
+| Migration Chain Check | **33 files** (`001`–`008`, `009` reserved, `010`–`034`) | `tests/mongo-jobs.sql`, `tests/mcp-approvals.sql`, `tests/privacy-receipts-durable.sql` added to CI `sql-policies` |
+| Docker Demo Stack (`docker-compose.demo.yml`) | **Created + Compose schema check** | Zero-cost synthetic stack; Docker Desktop daemon stopped locally so live container run awaits daemon start |
 
 ## 3. Reproducible Offline Benchmarks
 
@@ -47,17 +48,13 @@ All measurements below are from local offline/synthetic runs (never labeled as l
 
 ## 4. Exact Remaining Owner Decisions & External Blockers
 
-1. **GitHub Actions CI verification** on the new draft RC PR (live PG 17, MySQL 8.4, MariaDB 11.4, ClickHouse 24.8, MongoDB 8.0, Redis Stack 7.4, Ubuntu/macOS/Windows CLI matrix).
-2. **Owner approval to merge** into `main` (NO merge performed automatically).
-3. **Close superseded PRs #22 and #24**; decide whether to renumber and revisit deferred **PR #23** (`engine/platform-operations`, collides with `008_`).
-4. **SkyDive external sandbox provisioning:**
-   - Disposable staging Supabase project + container host for FastAPI/worker/retention.
+1. **GitHub Actions CI verification** for new branch `engine/rc-final-gates` (PR #118 @ `ecf6c62` is already **9/9 green**; new migrations `032`–`034` and SQL tests `mongo-jobs.sql`, `mcp-approvals.sql`, `privacy-receipts-durable.sql` require a fresh CI `sql-policies` PG 17 run once pushed).
+2. **Owner approval to merge** into `main` (NO merge performed automatically; branches kept separate).
+3. **Restricted read-only MongoDB Atlas test identity** for live verification against the existing MongoDB Compass cluster favorite (`morphy-test.uor9ref.mongodb.net`, TLS/SRV). Compass's stored credentials were NOT extracted.
+4. **External sandbox provisioning (free-tier only; strictly zero paid APIs/hosting):**
    - Authorized Snowflake and BigQuery free/trial sandboxes (adapters remain `externally_blocked_unverified_sandbox`).
-   - Exact Cloudflare personal account ID (`MORPHY_CF_ACCOUNT_ID`) for Workers AI smoke & Studio preview deployment (never Art Media).
-   - Authorized free-tier API keys for Groq, OpenRouter, Gemini, NVIDIA (`MORPHY_ALLOW_PAID_INFERENCE` stays `0`).
-5. **Pre-production contracts still gated:**
-   - Additive migration `032` for `mongo_read_v1` in `morphy_private.query_jobs` + server-owned MongoDB `MongoSchemaSnapshot` loader + remote TLS/SRV design.
-   - Backend single-source MCP approval & remote export-authorization endpoints (until built, `execute_query` and `export_results` fail closed).
-   - Durable DB-backed `ReceiptStore` and nonce ledger for multi-replica privacy dispatch.
-   - Live browser E2E tests (auth/OAuth/Storage/accessibility/mobile screenshots) against disposable staging.
-   - Provision independent reviewer Ed25519 keys (`MORPHY_RELEASE_REVIEWER_KEYS`) before enabling release attestation.
+   - ClickHouse 24.8 is CI-verified and included in `docker-compose.demo.yml --profile extra-dbs`.
+   - Start Docker Desktop locally to run `./scripts/demo-env.ps1 -Action up` live.
+   - Disposable staging Supabase project for live non-mocked browser E2E against real Supabase Auth/Storage.
+   - Authorized free-tier AI keys (`MORPHY_ALLOW_PAID_INFERENCE` stays `0`) and `MORPHY_RELEASE_REVIEWER_KEYS` Ed25519 public key provisioning before enabling any attestation or remote MCP flags.
+5. **Close superseded PRs #22 and #24**; decide whether to renumber and revisit deferred **PR #23** (`engine/platform-operations`, collides with `008_`).

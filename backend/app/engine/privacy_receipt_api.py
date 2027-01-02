@@ -11,11 +11,13 @@ from dataclasses import dataclass
 import os
 from uuid import UUID
 
+import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import api, privacy_dispatch, privacy_receipt, result_api
 from .privacy_egress import POLICY_VERSION as DEFAULT_POLICY_VERSION
+from .privacy_store_pg import PostgresDispatchLedger, PostgresReceiptStore
 
 router = APIRouter(
     prefix="/api/v2/privacy",
@@ -45,7 +47,15 @@ def enabled() -> bool:
     return True
 
 
+def durable_mode_enabled() -> bool:
+    return os.getenv("MORPHY_PRIVACY_RECEIPTS_DURABLE") == "1"
+
+
 def get_receipt_store() -> privacy_receipt.ReceiptStore:
+    if durable_mode_enabled():
+        # Never silently fall back to process memory when durable mode is requested.
+        cfg = api.settings()
+        return PostgresReceiptStore(cfg)
     return _DEFAULT_STORE
 
 
@@ -91,7 +101,14 @@ async def get_receipt(
     store: privacy_receipt.ReceiptStore = Depends(get_receipt_store),
 ):
     """Fetch a tenant- and actor-scoped receipt. Returns 404 with no existence oracle."""
-    receipt = await store.fetch(receipt_id, org_id=org_id, actor_id=actor)
+    try:
+        receipt = await store.fetch(receipt_id, org_id=org_id, actor_id=actor)
+    except (asyncpg.UndefinedTableError, asyncpg.UndefinedFunctionError):
+        raise HTTPException(
+            503,
+            "Database schema migration 034 for durable privacy receipts has not been applied yet.",
+            headers=HEADERS,
+        ) from None
     if receipt is None:
         raise HTTPException(404, "Receipt unavailable.", headers=HEADERS)
     response.headers.update(HEADERS)
@@ -114,6 +131,27 @@ async def preview_dispatch(
     """
     if body.grant.org_id != body.org_id or body.grant.actor_id != actor:
         raise HTTPException(404, "Grant unavailable.", headers=HEADERS)
+    revoked_grants = ctx.revoked_grant_ids
+    revoked_policies = ctx.revoked_policy_versions
+    if durable_mode_enabled():
+        try:
+            cfg = api.settings()
+            conn = await api.control(cfg)
+            try:
+                async with conn.transaction():
+                    is_revoked = await PostgresDispatchLedger.is_grant_or_policy_revoked(
+                        conn, body.grant.grant_id, body.grant.policy_version
+                    )
+                if is_revoked:
+                    revoked_grants = revoked_grants | frozenset({body.grant.grant_id})
+            finally:
+                await conn.close()
+        except (asyncpg.UndefinedTableError, asyncpg.UndefinedFunctionError):
+            raise HTTPException(
+                503,
+                "Database schema migration 034 for durable privacy receipts has not been applied yet.",
+                headers=HEADERS,
+            ) from None
     try:
         decision = await privacy_dispatch.preview_release_grant(
             grant=body.grant,
@@ -127,12 +165,18 @@ async def preview_dispatch(
             model=body.model,
             sanitized_question=body.sanitized_question,
             sanitized_outbound_content=body.sanitized_outbound_content,
-            revoked_grant_ids=ctx.revoked_grant_ids,
-            revoked_policy_versions=ctx.revoked_policy_versions,
+            revoked_grant_ids=revoked_grants,
+            revoked_policy_versions=revoked_policies,
             receipt_store=store,
         )
     except privacy_receipt.ReceiptSecurityError:
         raise HTTPException(422, "Invalid preview metadata.", headers=HEADERS) from None
+    except (asyncpg.UndefinedTableError, asyncpg.UndefinedFunctionError):
+        raise HTTPException(
+            503,
+            "Database schema migration 034 for durable privacy receipts has not been applied yet.",
+            headers=HEADERS,
+        ) from None
     response.headers.update(HEADERS)
     return {
         "dry_run": True,

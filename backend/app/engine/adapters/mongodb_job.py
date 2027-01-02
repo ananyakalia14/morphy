@@ -29,6 +29,7 @@ from fastapi import HTTPException
 
 from ..jobs.worker import JobRecord, JobWorker, ReauthorizationError
 from ..mongo_policy import (
+    MongoCollectionSchema,
     MongoEffectivePolicy,
     MongoPolicyError,
     MongoReadPlan,
@@ -44,7 +45,7 @@ from .base import (
     QueryResult,
 )
 from .contracts import MongoIntegrationContract, MongoTypedJobPayload
-from .mongodb import MongoDbAdapter, _parse_local_mongo_uri
+from .mongodb import MongoDbAdapter, _parse_mongo_uri
 
 MONGO_JOB_KIND = "mongo_read_v1"
 MONGO_KEY_VERSION = "mongo-job-aesgcm-v1"
@@ -222,6 +223,136 @@ def prepare_mongo_job(
     )
 
 
+def snapshot_to_collections_json(snapshot: MongoSchemaSnapshot) -> dict[str, Any]:
+    """Serialize a server-owned MongoSchemaSnapshot to the migration 032 JSONB shape."""
+    return {
+        cname: {
+            "type": cschema.collection_type,
+            "fields": dict(sorted(cschema.fields.items())),
+        }
+        for cname, cschema in sorted(snapshot.collections.items())
+    }
+
+
+def parse_snapshot_row(row: Any, *, expected_database: str) -> MongoSchemaSnapshot:
+    """Validate a persisted morphy_private.mongo_schema_snapshots row against its digest."""
+    if not row:
+        raise HTTPException(
+            503,
+            "MongoDB server-owned schema snapshot metadata is not configured for this source.",
+        )
+    try:
+        db_name = str(row["database_name"])
+        if db_name != expected_database:
+            raise MongoPolicyError("Snapshot database_name mismatch.")
+        raw_cols = row["collections"]
+        if isinstance(raw_cols, str):
+            raw_cols = json.loads(raw_cols)
+        if not isinstance(raw_cols, Mapping) or not raw_cols:
+            raise MongoPolicyError("Invalid snapshot collections structure.")
+        collections: dict[str, MongoCollectionSchema] = {}
+        for cname, cspec in raw_cols.items():
+            if (
+                not isinstance(cspec, Mapping)
+                or set(cspec.keys()) != {"type", "fields"}
+                or cspec.get("type") != "collection"
+                or not isinstance(cspec.get("fields"), Mapping)
+            ):
+                raise MongoPolicyError("Invalid snapshot collection definition.")
+            collections[str(cname)] = MongoCollectionSchema(
+                name=str(cname),
+                fields={str(k): str(v) for k, v in cspec["fields"].items()},
+                collection_type="collection",
+            )
+        snapshot = MongoSchemaSnapshot(database=db_name, collections=collections)
+        expected_digest = str(row["snapshot_digest"])
+        if not hmac.compare_digest(snapshot.digest(), expected_digest):
+            raise HTTPException(503, "MongoDB schema snapshot integrity check failed.")
+        return snapshot
+    except HTTPException:
+        raise
+    except (ValueError, TypeError, KeyError, MongoPolicyError):
+        raise HTTPException(503, "MongoDB server-owned schema snapshot is invalid.") from None
+
+
+async def load_mongo_schema_snapshot_in_transaction(
+    conn: Any, source: MongoJobSource
+) -> MongoSchemaSnapshot:
+    row = await conn.fetchrow(
+        """
+        SELECT database_name, collections, snapshot_digest, revision, updated_at
+        FROM morphy_private.mongo_schema_snapshots
+        WHERE org_id = $1 AND database_id = $2
+        """,
+        source.org_id,
+        source.database_id,
+    )
+    return parse_snapshot_row(row, expected_database=source.database_name)
+
+
+async def load_mongo_schema_snapshot(
+    config: Any, source: MongoJobSource
+) -> MongoSchemaSnapshot:
+    from .. import api
+
+    conn = await api.control(config)
+    try:
+        async with conn.transaction():
+            return await load_mongo_schema_snapshot_in_transaction(conn, source)
+    finally:
+        await conn.close()
+
+
+async def upsert_mongo_schema_snapshot(
+    conn: Any,
+    org_id: UUID,
+    database_id: UUID,
+    actor: UUID,
+    snapshot: MongoSchemaSnapshot,
+) -> dict[str, Any]:
+    """Admin-only atomic upsert of a server-owned MongoSchemaSnapshot."""
+    await conn.fetchval("SELECT id FROM public.organizations WHERE id=$1 FOR UPDATE", org_id)
+    await conn.execute("SELECT set_config('request.jwt.claim.sub',$1,true)", str(actor))
+    await conn.execute("SELECT morphy_private.require_admin($1)", org_id)
+    target_dialect = await conn.fetchval(
+        "SELECT dialect FROM public.target_databases WHERE id=$1 AND org_id=$2",
+        database_id,
+        org_id,
+    )
+    if target_dialect != "mongodb":
+        raise HTTPException(404, "MongoDB source unavailable.")
+    payload_json = json.dumps(
+        snapshot_to_collections_json(snapshot),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    )
+    digest = snapshot.digest()
+    row = await conn.fetchrow(
+        """
+        INSERT INTO morphy_private.mongo_schema_snapshots AS s(
+            org_id, database_id, database_name, collections, snapshot_digest, revision, updated_by
+        )
+        VALUES ($1, $2, $3, $4::jsonb, $5, 1, $6)
+        ON CONFLICT (org_id, database_id) DO UPDATE
+          SET database_name = EXCLUDED.database_name,
+              collections = EXCLUDED.collections,
+              snapshot_digest = EXCLUDED.snapshot_digest,
+              revision = s.revision + 1,
+              updated_by = EXCLUDED.updated_by,
+              updated_at = clock_timestamp()
+        RETURNING org_id, database_id, database_name, snapshot_digest, revision, updated_at
+        """,
+        org_id,
+        database_id,
+        snapshot.database,
+        payload_json,
+        digest,
+        actor,
+    )
+    return dict(row)
+
+
 async def load_mongo_source_in_transaction(
     conn: Any,
     config: Any,
@@ -259,7 +390,7 @@ async def load_mongo_source_in_transaction(
         raise HTTPException(409, "An administrator must configure this MongoDB source first.")
     try:
         uri = decrypt_uri(row["encrypted_credential"], config.encryption_key, database_id)
-        target = _parse_local_mongo_uri(uri, config.target_hosts)
+        target = _parse_mongo_uri(uri, config.target_hosts)
     except InvalidTag:
         raise HTTPException(503, "Connection key mismatch.") from None
     except AdapterError as error:
@@ -453,6 +584,16 @@ class MongoJobWorker(JobWorker):
             and job.job_kind == MONGO_JOB_KIND
             and job.key_version == MONGO_KEY_VERSION
         )
+
+    async def _claim_one(self) -> JobRecord | None:
+        conn = await self._connector(self.control_dsn)
+        try:
+            row = await conn.fetchrow(
+                "SELECT * FROM morphy_private.claim_mongo_job($1)", self.worker_id
+            )
+            return JobRecord.from_row(row) if row is not None else None
+        finally:
+            await self._close_quietly(conn)
 
     async def _execute_typed_job(
         self, job: JobRecord, cancel_token: Any
