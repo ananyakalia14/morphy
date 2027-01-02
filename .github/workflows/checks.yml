@@ -21,6 +21,9 @@ jobs:
         working-directory: frontend
       - run: node --test cloudflare/gateway.test.mjs
         working-directory: frontend
+      - run: npm exec --prefix ../frontend -- tsc --project ../sdk/typescript/tsconfig.json --noEmit false --outDir ../sdk/typescript/dist
+      - run: node --test test/sdk.test.mjs
+        working-directory: sdk/typescript
   backend:
     runs-on: ubuntu-latest
     services:
@@ -46,7 +49,8 @@ jobs:
       - run: morphy --help
       - run: sq --help
       - run: python -m pytest cli/tests -q
-      - run: python -m compileall -q cli/morphy_cli backend/app
+      - run: python -m pytest sdk/python/tests -q
+      - run: python -m compileall -q cli/morphy_cli backend/app sdk/python/morphy_sdk
       - name: Validate worker Docker image and Compose config
         env:
           MORPHY_RESULT_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
