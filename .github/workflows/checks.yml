@@ -21,7 +21,8 @@ jobs:
         working-directory: frontend
       - run: node --test cloudflare/gateway.test.mjs
         working-directory: frontend
-      - run: npm exec --prefix ../frontend -- tsc --project ../sdk/typescript/tsconfig.json --noEmit false --outDir ../sdk/typescript/dist
+      - name: Build TypeScript SDK with repository-pinned compiler
+        run: ./frontend/node_modules/.bin/tsc --project sdk/typescript/tsconfig.json --noEmit false --outDir sdk/typescript/dist
       - run: node --test test/sdk.test.mjs
         working-directory: sdk/typescript
   backend:
