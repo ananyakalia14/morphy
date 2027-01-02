@@ -44,34 +44,34 @@ on conflict (id) do nothing;
 -- Deterministic synthetic workspace & reviewer personas (local demo only).
 do $$
 declare
-  owner_id uuid := '11111111-1111-4111-8111-111111111111';
-  reviewer_id uuid := '22222222-2222-4222-8222-222222222222';
-  org_id uuid;
-  pg_db_id uuid;
-  mongo_db_id uuid;
-  receipt_id uuid := '33333333-3333-4333-8333-333333333333';
+  v_owner_id uuid := '11111111-1111-4111-8111-111111111111';
+  v_reviewer_id uuid := '22222222-2222-4222-8222-222222222222';
+  v_org_id uuid;
+  v_pg_db_id uuid;
+  v_mongo_db_id uuid;
+  v_receipt_id uuid := '33333333-3333-4333-8333-333333333333';
 begin
-  insert into auth.users(id) values (owner_id), (reviewer_id) on conflict (id) do nothing;
+  insert into auth.users(id) values (v_owner_id), (v_reviewer_id) on conflict (id) do nothing;
   insert into public.profiles(id, username, display_name) values
-    (owner_id, 'demo_owner', 'Demo Owner (Synthetic)'),
-    (reviewer_id, 'demo_reviewer', 'Demo Reviewer (Synthetic)')
+    (v_owner_id, 'demo_owner', 'Demo Owner (Synthetic)'),
+    (v_reviewer_id, 'demo_reviewer', 'Demo Reviewer (Synthetic)')
   on conflict (id) do nothing;
 
   if not exists (select 1 from public.organizations where name = 'MORPHY Local Demo Lab') then
-    perform set_config('request.jwt.claim.sub', owner_id::text, true);
-    org_id := public.create_workspace('MORPHY Local Demo Lab');
-    pg_db_id := public.register_database(org_id, 'Demo Commerce PG', 'postgres');
-    mongo_db_id := public.register_database(org_id, 'Demo Orders Mongo', 'mongodb');
+    perform set_config('request.jwt.claim.sub', v_owner_id::text, true);
+    v_org_id := public.create_workspace('MORPHY Local Demo Lab');
+    v_pg_db_id := public.register_database(v_org_id, 'Demo Commerce PG', 'postgres');
+    v_mongo_db_id := public.register_database(v_org_id, 'Demo Orders Mongo', 'mongodb');
 
     insert into morphy_private.mongo_schema_snapshots(
       org_id, database_id, database_name, collections, snapshot_digest, updated_by
     ) values (
-      org_id,
-      mongo_db_id,
+      v_org_id,
+      v_mongo_db_id,
       'morphy_fixture',
       '{"orders":{"type":"collection","fields":{"amount":"int","order_id":"string","paid":"bool","region":"string","seq":"long","tenant_id":"string"}}}'::jsonb,
       '238f7e4383aab8ff32b6b68fc82b825760c34023344db63f93a5674ddb149523',
-      owner_id
+      v_owner_id
     ) on conflict (org_id, database_id) do nothing;
 
     insert into morphy_private.privacy_receipts(
@@ -79,7 +79,7 @@ begin
       sanitized_question, sanitized_outbound_content, masked_categories,
       payload_sha256, payload_bytes, dispatch_status, disclaimer
     ) values (
-      receipt_id, org_id, owner_id, '2027-01-02T12:00:00+00:00',
+      v_receipt_id, v_org_id, v_owner_id, '2027-01-02T12:00:00+00:00',
       'egress-alpha-3', 'dry-run', 'synthetic-demo',
       'Show APAC revenue by product (no PII)', '[REDACTED:email]',
       '["email"]'::jsonb, null, 0, 'blocked',
